@@ -36,28 +36,40 @@ A avaliação N2 é dividida em duas etapas:
 
 ## Etapa 1 — extração
 
-Processador de PDF que utiliza um **Agent** (Gemini) para extrair os dados de uma nota fiscal
-(CONTAS A PAGAR) e devolver o resultado em **JSON**.
+Processador de PDF que utiliza **dois Agents** (Gemini) para extrair os dados de uma nota fiscal
+(CONTAS A PAGAR), classificar a despesa e devolver o resultado em **JSON**:
+
+| Agent | Pasta | Responsabilidade | Lê o PDF? |
+|-------|-------|------------------|-----------|
+| **Agent1** | `backend/agents/agent1/` | Extração: identificação, itens (quantidade e valor unitário) e financeiro | Sim |
+| **Agent2** | `backend/agents/agent2/` | Classificação da despesa a partir do que o Agent1 extraiu | Não |
+
+Os dois usam o mesmo `ClienteGemini` (`backend/agents/gemini.py`: chave em memória e cadeia de
+modelos) e o mesmo executor de etapas verificadas (`backend/agents/etapa.py`). O
+`backend/agents/pipeline.py` encadeia Agent1 → Agent2 → consolidação final.
 
 Fluxo: o usuário entra com o login de administrador, informa a chave da API do Gemini
 (se ainda não estiver cadastrada), carrega o PDF da nota fiscal na interface web, aciona o botão
-**EXTRAIR DADOS**, o Agent processa o documento em etapas verificadas e o JSON é exibido na tela.
+**EXTRAIR DADOS**, os Agents processam o documento em etapas verificadas e o JSON é exibido na tela.
 
 ### Extração em etapas
 
 Cada etapa tem seu próprio esquema Pydantic (em `backend/models.py`) e é uma chamada
-separada ao Gemini. O Agent **só passa para a próxima etapa quando a atual é aprovada pela
+separada ao Gemini. Os Agents **só passam para a próxima etapa quando a atual é aprovada pela
 verificação**:
 
-| # | Etapa | Esquema | O que a verificação exige |
-|---|-------|---------|---------------------------|
-| 1 | Identificação | `EsquemaIdentificacao` | Razão social e CNPJ do fornecedor, nome do faturado, número e data de emissão; CNPJ/CPF e data no formato certo |
-| 2 | Produtos | `EsquemaProdutos` | Ao menos um produto |
-| 3 | Financeiro | `EsquemaFinanceiro` | Valor total positivo, ao menos uma parcela, parcelas com valor e **soma das parcelas = valor total** |
-| 4 | Classificação | `EsquemaClassificacao` | Ao menos uma categoria ativa, ou uma nova válida (feita só com o texto já extraído, sem reenviar o PDF) |
-| 5 | Consolidação | `NotaFiscalExtraida` | Redundância: repete todas as verificações sobre a nota montada e revalida o JSON final contra o esquema completo |
+| # | Agent | Etapa | Esquema | O que a verificação exige |
+|---|-------|-------|---------|---------------------------|
+| 1 | Agent1 | Identificação | `EsquemaIdentificacao` | Razão social e CNPJ do fornecedor, nome do faturado, número e data de emissão; CNPJ/CPF e data no formato certo |
+| 2 | Agent1 | Itens | `EsquemaItens` | Ao menos um item; cada um com descrição, quantidade positiva, valor unitário e valor total, e **quantidade × valor unitário = total do item** |
+| 3 | Agent1 | Financeiro | `EsquemaFinanceiro` | Valor total positivo, ao menos uma parcela, parcelas com valor e **soma das parcelas = valor total**; soma dos itens diferente do total vira aviso (frete, impostos, descontos) |
+| 4 | Agent1 | Consolidação da extração | `NotaExtraida` | Repete as verificações do Agent1 sobre a extração montada |
+| 5 | Agent2 | Classificação | `EsquemaClassificacao` | Ao menos uma categoria ativa, ou uma nova válida (feita só com o que o Agent1 extraiu, sem reenviar o PDF) |
+| 6 | — | Consolidação final | `NotaFiscalExtraida` | Redundância: repete todas as verificações sobre a nota completa e revalida o JSON final contra o esquema |
 
-Redundância e verificação (`backend/agents/agent1/verificacao.py`):
+Se o Agent1 não concluir, o Agent2 não é chamado (aparece como *não executado*).
+
+Redundância e verificação (`verificacao.py` de cada Agent):
 
 - Se uma etapa é reprovada, o Agent a **refaz informando ao modelo os motivos da reprovação**
   (até 2 tentativas). Se continuar reprovada, o pipeline para ali e as etapas seguintes
@@ -91,8 +103,8 @@ Documento que não é nota fiscal:
 - Nos dois casos o agent levanta `DocumentoInvalido` e a API responde `422` com a mensagem
   "O arquivo enviado não é uma nota fiscal (DANFE)". Arquivo que nem é PDF recebe `400`.
 
-`NotaFiscalExtraida` é a composição dos quatro esquemas das etapas, então o JSON final
-continua exatamente no formato abaixo.
+`NotaFiscalExtraida` é a composição dos esquemas das etapas (`NotaExtraida` do Agent1 +
+`EsquemaClassificacao` do Agent2), então o JSON final sai no formato abaixo.
 
 ### Campos extraídos
 
@@ -100,14 +112,14 @@ continua exatamente no formato abaixo.
 - **Faturado**: Nome Completo, CPF
 - Número da Nota Fiscal
 - Data de Emissão
-- Descrição dos produtos (sem entidade PRODUTOS)
+- **Itens**: descrição, unidade, quantidade, valor unitário e valor total de cada item
 - Quantidade de Parcelas (uma parcela, com estrutura preparada para mais de uma)
 - Data de Vencimento
 - Valor Total
 - Classificação da Despesa (uma por registro, com estrutura preparada para mais de uma)
 
-A **classificação da despesa não é um campo extraído**: ela é interpretada pelo Gemini a partir
-da descrição dos produtos da nota. Ex.: compra de óleo diesel → `MANUTENÇÃO E OPERAÇÃO`;
+A **classificação da despesa não é um campo extraído**: ela é interpretada pelo Agent2 a partir
+dos itens da nota (descrição, quantidade e valores). Ex.: compra de óleo diesel → `MANUTENÇÃO E OPERAÇÃO`;
 compra de material hidráulico → `INFRAESTRUTURA E UTILIDADES`.
 
 ### Categorias de despesa
@@ -160,10 +172,10 @@ despesa. A partir daí ela vale para as próximas notas e entra na lista enviada
   },
   "numeroNotaFiscal": "000.084.682",
   "dataEmissao": "2025-09-19",
-  "descricaoProdutos": [
-    "GRAXA DE POLIUREIA MP SD 400G",
-    "KIT DA BUCHA",
-    "ROLAMENTO DE ESFERAS"
+  "itens": [
+    { "descricao": "GRAXA DE POLIUREIA MP SD 400G", "unidade": "UN", "quantidade": 10, "valorUnitario": 25.5, "valorTotal": 255.0 },
+    { "descricao": "KIT DA BUCHA", "unidade": "UN", "quantidade": 1, "valorUnitario": 1200.0, "valorTotal": 1200.0 },
+    { "descricao": "ROLAMENTO DE ESFERAS", "unidade": "PC", "quantidade": 3, "valorUnitario": 543.9167, "valorTotal": 1631.75 }
   ],
   "quantidadeParcelas": 1,
   "parcelas": [
@@ -201,8 +213,9 @@ Depois da extração, o JSON da nota (formato acima) é enviado para:
    1. cria o FORNECEDOR, se não existir;
    2. cria o FATURADO, se não existir;
    3. cria as DESPESAS que não existirem;
-   4. cria o movimento (`T001_MOVIMENTOCONTAS`, tipo APAGAR) e suas parcelas
-      (`T002_PARCELACONTAS`, identificação `ÚNICA` quando há uma), ligado às despesas
+   4. cria o movimento (`T001_MOVIMENTOCONTAS`, tipo APAGAR), suas parcelas
+      (`T002_PARCELACONTAS`, identificação `ÚNICA` quando há uma) e seus itens
+      (`T003_ITEMCONTAS`, com quantidade e valor unitário), ligado às despesas
       (`R001_T001_C002`);
    5. responde `{ "mensagem": "Registro lançado com sucesso.", "conta": { ... } }`.
 
@@ -255,9 +268,10 @@ A comparação por cosseno é feita pela API, sem extensão vetorial ou serviço
 mantendo compatibilidade com MySQL e PostgreSQL.
 
 Os valores e totais exibidos são calculados a partir dos valores reais das notas recuperadas,
-sem pedir ao modelo que invente ou recalcule números. A base armazena descrição dos produtos e
-valor total da nota, mas não quantidades nem preços por produto; portanto, não é possível separar
-o custo exato de um item quando a nota contém vários produtos. Cada estratégia mostra até 20
+sem pedir ao modelo que invente ou recalcule números. Desde a separação Agent1/Agent2, os itens
+de cada nota lançada (quantidade e valor unitário) ficam em `T003_ITEMCONTAS`, mas o Agent3 ainda
+consulta só a descrição e o valor total da nota; por isso ele ainda não separa o custo exato de
+um item quando a nota contém vários produtos. Cada estratégia mostra até 20
 fontes, então um total baseado nelas pode não incluir outros registros relacionados além desse
 limite.
 
@@ -297,11 +311,19 @@ SysFinan/
 │   ├── sql/criar_banco.sql             # Cria o schema e o usuário no MySQL (rodar no Workbench)
 │   ├── categorias.py                   # Categorias de despesa do agent (RepositorioCategorias)
 │   ├── agents/
-│   │   ├── agent1/
-│   │       ├── __init__.py
-│   │       ├── manipulacao_dados.py    # class Agent1 -> extrair_dados(file_path)
-│   │       ├── etapas.py               # Ordem das etapas, instruções e esquema de cada uma
-│   │       └── verificacao.py          # Regras que aprovam/reprovam cada etapa
+│   │   ├── gemini.py                   # ClienteGemini: chave em memória e cadeia de modelos
+│   │   ├── etapa.py                    # Etapa verificada e seu executor (comum aos agents)
+│   │   ├── pipeline.py                 # processar_nota: Agent1 -> Agent2 -> consolidação final
+│   │   ├── agent1/                     # Extração do PDF
+│   │   │   ├── __init__.py
+│   │   │   ├── manipulacao_dados.py    # class Agent1 -> extrair_dados(file_path)
+│   │   │   ├── etapas.py               # Identificação, itens e financeiro: instrução e esquema
+│   │   │   └── verificacao.py          # Regras que aprovam/reprovam cada etapa
+│   │   ├── agent2/                     # Classificação da despesa
+│   │   │   ├── __init__.py
+│   │   │   ├── classificacao.py        # class Agent2 -> classificar(nota_extraida)
+│   │   │   ├── etapas.py               # Instrução e esquema (categorias ativas como enum)
+│   │   │   └── verificacao.py          # Regras da classificação
 │   │   └── agent3/
 │   │       └── Agent3.py               # Busca semântica e respostas RAG sobre contas
 │   └── .env
@@ -431,6 +453,7 @@ Definidas em `backend/tabelas.py`. Padrão de nomes, cada prefixo com sua própr
 | `C002_CLASSIFICACAO` | `idClassificacao`, `idTipoClassificacao`, `descricao`, `idStatus` |
 | `T001_MOVIMENTOCONTAS` | `idMovimentoContas`, `idTipoMovimento`, `numeroNotaFiscal`, `dataEmissao`, `descricao`, `valorTotal`, `idFornecedorCliente`, `idFaturado`, `idStatus` |
 | `T002_PARCELACONTAS` | `idParcelaContas`, `idMovimentoContas`, `identificacao` (ÚNICA, 1/3...), `dataVencimento`, `valorParcela` — vencimentos distintos por movimento |
+| `T003_ITEMCONTAS` | `idItemContas`, `idMovimentoContas`, `numero` (ordem na nota), `descricao`, `unidade`, `quantidade` (15,4), `valorUnitario` (18,6), `valorTotal` (12,2) |
 | `R001_T001_C002` | `idMovimentoContas`, `idClassificacao` — um movimento em um ou mais tipos de despesa/receita |
 
 Cadastros não são excluídos: o `idStatus` passa para INATIVO. Ao subir, a API grava os valores
@@ -460,7 +483,7 @@ Variáveis de ambiente:
 | Variável | Descrição | Padrão |
 |----------|-----------|--------|
 | `DATABASE_URL` | Conexão com o banco (ver "Configurar o banco"). Obrigatória: sem ela a API não sobe | — |
-| `GEMINI_MODEL` | Modelo(s) preferido(s) do Agent1, separados por vírgula, na frente da cadeia padrão. Deixe vazio para usar só a cadeia padrão | `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` → `gemini-3.5-flash` |
+| `GEMINI_MODEL` | Modelo(s) preferido(s) do Agent1 e do Agent2, separados por vírgula, na frente da cadeia padrão. Deixe vazio para usar só a cadeia padrão | `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` → `gemini-3.5-flash` |
 | `SYSFINAN_USUARIO` | Usuário do login | `admin` |
 | `SYSFINAN_SENHA` | Senha do login | `cruzeiro` |
 | `SYSFINAN_INATIVIDADE_MIN` | Minutos sem uso que encerram a sessão (logout por inatividade) | `30` |
@@ -532,9 +555,14 @@ O `401` traz o motivo em `detail` ("Sessão encerrada por inatividade..." ou "Se
   "idFornecedorCliente": 1,
   "idFaturado": 2,
   "idClassificacoes": [2],
-  "parcelas": [{ "dataVencimento": "2025-10-17", "valorParcela": 3086.75 }]
+  "parcelas": [{ "dataVencimento": "2025-10-17", "valorParcela": 3086.75 }],
+  "itens": [
+    { "descricao": "GRAXA DE POLIUREIA MP SD 400G", "unidade": "UN", "quantidade": 10, "valorUnitario": 25.5, "valorTotal": 255.0 }
+  ]
 }
 ```
+
+- `itens` é opcional: sem ele (ou `null`), a edição mantém os itens já gravados; `[]` os remove.
 
 - Conta a pagar: `idFornecedorCliente` é um FORNECEDOR e as classificações são DESPESAS.
   Conta a receber: um CLIENTE e RECEITAS. `idFaturado` é sempre um FATURADO.
@@ -553,15 +581,23 @@ problema — ex.: `"parcelas nº 1 › valorParcela: use no máximo 2 casas deci
 o status (`concluida`, `falhou`, `nao_executada`), as tentativas, o modelo usado, os problemas e
 os avisos.
 
-O `main.py` apenas recebe o arquivo e delega ao agente, conforme a estrutura de Agents:
+O `main.py` apenas recebe o arquivo e delega aos agents, conforme a estrutura de Agents:
 
 ```python
-from agents.agent1.manipulacao_dados import Agent1
+from agents.agent1 import Agent1
+from agents.agent2 import Agent2
+from agents.gemini import ClienteGemini
+from agents.pipeline import processar_nota
 
-agent1 = Agent1()
-resultado = agent1.extrair_dados(caminho_do_pdf)   # ResultadoExtracao
-resultado.dados                                    # NotaFiscalExtraida (JSON acima)
+gemini = ClienteGemini()          # chave informada pela tela, só em memória
+agent1 = Agent1(gemini)           # extrai
+agent2 = Agent2(gemini)           # classifica
+resultado = processar_nota(agent1, agent2, caminho_do_pdf)   # ResultadoExtracao
+resultado.dados                                              # NotaFiscalExtraida (JSON acima)
 ```
+
+Cada item de `etapas` informa em `agente` quem a executou (`Agent1`, `Agent2` ou
+`Agent1 + Agent2` na consolidação final).
 
 Cada etapa usa como `response_schema` o seu esquema Pydantic de `models.py` — o mesmo contrato
 declarado em `frontend/src/types.ts`. Na classificação, o esquema é montado na hora com as
