@@ -358,6 +358,76 @@ h1 {
   line-height: 1.65;
 }
 
+.rag-modos,
+.rag-sugestoes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.rag-modo,
+.rag-sugestao {
+  padding: 7px 12px;
+  border: 1px solid var(--borda);
+  border-radius: 999px;
+  background: var(--superficie);
+  color: var(--texto);
+  font: inherit;
+  cursor: pointer;
+}
+
+.rag-modo-ativo {
+  border-color: var(--acento);
+  background: var(--realce);
+  color: var(--acento);
+}
+
+.rag-modo:disabled,
+.rag-sugestao:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.rag-modo:focus-visible,
+.rag-sugestao:focus-visible {
+  outline: 2px solid var(--acento);
+  outline-offset: 2px;
+}
+
+.rag-sugestoes {
+  margin: -4px 0 16px;
+}
+
+.rag-sugestao {
+  font-size: 0.85rem;
+}
+
+.resultados-rag {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  align-items: start;
+  gap: 16px;
+}
+
+.painel-rag-resultado h2 {
+  margin-bottom: 12px;
+}
+
+.rag-total {
+  margin: 12px 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.rag-contexto summary {
+  color: var(--acento);
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.rag-contexto[open] summary {
+  margin-bottom: 10px;
+}
+
 .resposta-rag {
   margin: 0;
   line-height: 1.65;

@@ -6,6 +6,7 @@ Gemini e tambem o JSON devolvido ao front (ver frontend/src/types.ts).
 
 from datetime import date
 from enum import Enum
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -159,12 +160,22 @@ class FonteRAG(BaseModel):
     dataEmissao: date
     valorTotal: float
     fornecedor: str
-    similaridade: float
+    descricao: str | None
+    classificacoes: list[str]
+    relevancia: float
+    palavrasCorrespondentes: list[str] = Field(default_factory=list)
+
+
+class ResultadoRAG(BaseModel):
+    estrategia: Literal["simples", "embeddings"]
+    resposta: str
+    valorTotalNotas: float
+    fontes: list[FonteRAG]
 
 
 class RespostaRAG(BaseModel):
-    resposta: str
-    fontes: list[FonteRAG]
+    modo: Literal["simples", "embeddings", "comparar"]
+    resultados: list[ResultadoRAG]
 
 
 class ResultadoExtracao(BaseModel):

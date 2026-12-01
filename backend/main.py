@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 
 import httpx
 from dotenv import load_dotenv
@@ -90,6 +91,7 @@ class StatusChaveApi(BaseModel):
 
 class PerguntaRAG(BaseModel):
     pergunta: str = Field(min_length=1, max_length=2000)
+    modo: Literal["simples", "embeddings", "comparar"] = "simples"
 
     @field_validator("pergunta")
     @classmethod
@@ -272,14 +274,14 @@ async def extrair(arquivo: UploadFile = File(...)) -> ResultadoExtracao:
 def consultar_rag(
     pergunta: PerguntaRAG, sessao: Session = Depends(obter_sessao)
 ) -> RespostaRAG:
-    """Busca notas fiscais semanticamente semelhantes e gera resposta com fontes."""
+    """Consulta notas por palavras-chave, embeddings ou compara as duas buscas."""
     chave = agent1.api_key
-    if not chave:
+    if pergunta.modo != "simples" and not chave:
         raise HTTPException(
             status_code=400, detail="Informe a chave da API do Gemini antes de consultar."
         )
     try:
-        return agent3.run_query(pergunta.pergunta, sessao, chave)
+        return agent3.run_query(pergunta.pergunta, sessao, chave, pergunta.modo)
     except genai_errors.ClientError as erro:
         if chave_recusada(erro):
             detalhe = "Chave do Gemini inválida ou sem permissão. Verifique a chave cadastrada."

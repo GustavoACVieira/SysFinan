@@ -36,18 +36,30 @@ export interface StatusChaveApi {
   verificadaEm: string | null
 }
 
+export type ModoRAG = 'simples' | 'embeddings' | 'comparar'
+
 export interface FonteRAG {
   idMovimentoContas: number
   numeroNotaFiscal: string | null
   dataEmissao: string
   valorTotal: number
   fornecedor: string
-  similaridade: number
+  descricao: string | null
+  classificacoes: string[]
+  relevancia: number
+  palavrasCorrespondentes: string[]
+}
+
+export interface ResultadoRAG {
+  estrategia: Exclude<ModoRAG, 'comparar'>
+  resposta: string
+  valorTotalNotas: number
+  fontes: FonteRAG[]
 }
 
 export interface RespostaRAG {
-  resposta: string
-  fontes: FonteRAG[]
+  modo: ModoRAG
+  resultados: ResultadoRAG[]
 }
 
 export type StatusEtapa = 'concluida' | 'falhou' | 'nao_executada'

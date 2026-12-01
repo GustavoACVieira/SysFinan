@@ -239,22 +239,31 @@ despesas (marcando o que foi cadastrado agora) e as parcelas, e um atalho para a
 ## Agent3 — consultas RAG
 
 A tela **Consultar notas** permite perguntar sobre as contas a pagar ativas. O `POST
-/rag/consultar` recebe `{ "pergunta": "..." }`, gera embeddings dos registros e da pergunta
-com o Gemini, ordena os registros pela similaridade do cosseno e envia até 20 fontes ao
-modelo para gerar uma resposta fundamentada. A resposta inclui os IDs, números das notas,
-fornecedores, datas, valores e similaridade das fontes consultadas.
+/rag/consultar` recebe a pergunta e um modo de busca (`simples` por padrão):
 
-O retriever percorre todo o histórico de contas a pagar ativas em lotes de 20 e seleciona as 20
-mais semelhantes à pergunta; o limite do lote não restringe a pesquisa às notas recentes. Os
-embeddings são persistidos na tabela `RAG_VETORES_NOTAS`, em uma coluna JSON, indexados pelo ID
-da conta e pelo hash dos dados; mudanças nos registros geram embeddings atualizados. A
-similaridade é calculada pela API, sem exigir extensão vetorial ou outro serviço, mantendo
-compatibilidade com MySQL e PostgreSQL. O índice persiste quando a API reinicia; na primeira
-consulta, os embeddings faltantes são criados. Para perguntas de total, a resposta usa os até 20
-registros recuperados e pode não incluir outros registros relevantes além desse limite.
+- **RAG Simples:** busca palavras-chave no texto das notas e não precisa da chave Gemini.
+- **RAG Embeddings:** compara o significado da pergunta com as notas usando `gemini-embedding-001`.
+- **Comparar os dois:** executa e exibe os resultados das duas estratégias.
 
-O Agent3 usa a mesma chave Gemini cadastrada na aplicação; ela continua apenas em memória. A
-rota exige sessão autenticada e rejeita perguntas vazias ou maiores que 2.000 caracteres.
+As duas buscas percorrem o histórico de contas a pagar ativas em lotes de 20; esse tamanho
+limita a memória por lote, não restringe a pesquisa às notas recentes. A busca simples exige
+correspondência de todas as palavras relevantes; a semântica só inclui notas com similaridade
+mínima de 0,35. Embeddings são persistidos na tabela `RAG_VETORES_NOTAS` (JSON), indexados pelo
+ID da conta e pelo hash da descrição, classificação e fornecedor. A primeira busca semântica
+indexa os textos que ainda não têm vetor; mudanças nesses campos geram embeddings atualizados.
+A comparação por cosseno é feita pela API, sem extensão vetorial ou serviço adicional,
+mantendo compatibilidade com MySQL e PostgreSQL.
+
+Os valores e totais exibidos são calculados a partir dos valores reais das notas recuperadas,
+sem pedir ao modelo que invente ou recalcule números. A base armazena descrição dos produtos e
+valor total da nota, mas não quantidades nem preços por produto; portanto, não é possível separar
+o custo exato de um item quando a nota contém vários produtos. Cada estratégia mostra até 20
+fontes, então um total baseado nelas pode não incluir outros registros relacionados além desse
+limite.
+
+Embeddings e comparação usam a mesma chave Gemini informada na aplicação; ela continua apenas
+em memória. A rota exige sessão autenticada e rejeita perguntas vazias ou maiores que 2.000
+caracteres.
 
 ---
 

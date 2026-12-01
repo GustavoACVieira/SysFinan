@@ -6,6 +6,7 @@ import type {
   Conta,
   ContaEntrada,
   Lancamento,
+  ModoRAG,
   NotaFiscalExtraida,
   Pessoa,
   PessoaEntrada,
@@ -151,11 +152,11 @@ export async function extrairDados(arquivo: File): Promise<ResultadoExtracao> {
   return (await resposta.json()) as ResultadoExtracao
 }
 
-/** Consulta as contas a pagar com busca semântica e geração baseada nas fontes. */
-export async function consultarRAG(pergunta: string): Promise<RespostaRAG> {
+/** Consulta as contas a pagar por palavras-chave, embeddings ou ambos. */
+export async function consultarRAG(pergunta: string, modo: ModoRAG): Promise<RespostaRAG> {
   return pedirJson(
     '/rag/consultar',
-    comCorpo('POST', { pergunta }),
+    comCorpo('POST', { pergunta, modo }),
     'Falha ao consultar as notas fiscais',
   )
 }
