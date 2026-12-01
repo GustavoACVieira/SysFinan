@@ -251,33 +251,44 @@ despesas (marcando o que foi cadastrado agora) e as parcelas, e um atalho para a
 
 ## Agent3 — consultas RAG
 
-A tela **Consultar notas** permite perguntar sobre as contas a pagar ativas. O `POST
-/rag/consultar` recebe a pergunta e um modo de busca (`simples` por padrão):
+A tela **Consultar notas** é um chat: o usuário escolhe o tipo de busca, digita a pergunta e a
+resposta aparece abaixo. O `POST /rag/consultar` recebe a pergunta e o modo (`simples`,
+`embeddings` ou `comparar`) e exige a chave do Gemini nos três.
 
-- **RAG Simples:** busca palavras-chave no texto das notas e não precisa da chave Gemini.
-- **RAG Embeddings:** compara o significado da pergunta com as notas usando `gemini-embedding-001`.
-- **Comparar os dois:** executa e exibe os resultados das duas estratégias.
+O documento do RAG é o **item da nota** (`T003_ITEMCONTAS`: descrição, quantidade, valor
+unitário e valor total), junto com nota, data, fornecedor e categoria. Notas lançadas antes
+dos itens existirem entram como um documento só, com a descrição e o total da nota.
 
-As duas buscas percorrem o histórico de contas a pagar ativas em lotes de 20; esse tamanho
-limita a memória por lote, não restringe a pesquisa às notas recentes. A busca simples exige
-correspondência de todas as palavras relevantes; a semântica só inclui notas com similaridade
-mínima de 0,35. Embeddings são persistidos na tabela `RAG_VETORES_NOTAS` (JSON), indexados pelo
-ID da conta e pelo hash da descrição, classificação e fornecedor. A primeira busca semântica
-indexa os textos que ainda não têm vetor; mudanças nesses campos geram embeddings atualizados.
-A comparação por cosseno é feita pela API, sem extensão vetorial ou serviço adicional,
-mantendo compatibilidade com MySQL e PostgreSQL.
+O fluxo segue as etapas da aula (Retrieval → Augmentation → Generation), com uma etapa antes:
 
-Os valores e totais exibidos são calculados a partir dos valores reais das notas recuperadas,
-sem pedir ao modelo que invente ou recalcule números. Desde a separação Agent1/Agent2, os itens
-de cada nota lançada (quantidade e valor unitário) ficam em `T003_ITEMCONTAS`, mas o Agent3 ainda
-consulta só a descrição e o valor total da nota; por isso ele ainda não separa o custo exato de
-um item quando a nota contém vários produtos. Cada estratégia mostra até 20
-fontes, então um total baseado nelas pode não incluir outros registros relacionados além desse
-limite.
+| # | Etapa | O que acontece |
+|---|-------|----------------|
+| 0 | Entendimento | O Gemini lê a pergunta e responde a que **categoria existente** ela se encaixa e quais palavras procurar. "Quanto gastei em parafuso?" → `MANUTENÇÃO E OPERAÇÃO` + `parafuso`, sem precisar de uma categoria "parafuso". Os nomes devolvidos são validados contra as categorias de despesa ativas. |
+| 1 | Retrieval | **Simples:** palavras-chave na descrição dos itens, dentro das notas da categoria (se nada casar, amplia para todas as notas). **Embeddings:** similaridade de cosseno entre a pergunta e o vetor de cada item (`gemini-embedding-001`, 768 dimensões), com um bônus pequeno para itens da categoria identificada; só entram itens com pontuação mínima de 0,35. |
+| 2 | Augmentation | Os documentos recuperados (até 60, os de maior relevância) entram no prompt junto com a pergunta. |
+| 3 | Generation | O Gemini redige a resposta citando `[item:ID, movimento:ID]` e informa quais documentos usou. |
 
-Embeddings e comparação usam a mesma chave Gemini informada na aplicação; ela continua apenas
-em memória. A rota exige sessão autenticada e rejeita perguntas vazias ou maiores que 2.000
-caracteres.
+Os dois modos percorrem **todo** o histórico de contas a pagar ativas (em lotes de 20 notas; o
+lote só limita a memória). "Comparar os dois" faz o entendimento uma vez e roda as duas
+estratégias com a mesma interpretação.
+
+**Números verificados:** o modelo não soma nada. Onde há um total ou uma quantidade, ele escreve
+`{TOTAL}` / `{QUANTIDADE}` e o back-end substitui pela soma dos documentos que ele declarou usar
+(`itensConsiderados`). Assim, "parafuso" não soma porcas só porque vieram junto na busca. Se mais
+de 60 documentos forem recuperados, a resposta avisa que considerou os 60 de maior relevância.
+
+**Embeddings guardados:** ficam na tabela `RAG_VETORES_DOCUMENTOS` (JSON, uma linha por item,
+chave `item:<id>` ou `nota:<id>`), com o hash do texto e o modelo. A primeira busca semântica
+indexa o que ainda não tem vetor; itens alterados são reindexados. A comparação por cosseno é
+feita na API, sem extensão vetorial, então funciona em MySQL e PostgreSQL. A tabela antiga
+`RAG_VETORES_NOTAS` não é mais usada e pode ser apagada.
+
+**Rodapé de cada resposta:** documentos recuperados / documentos na base, tempo, modelo e tokens
+(a saída inclui o raciocínio do modelo). Em "Ver contexto recuperado do banco" aparecem a
+categoria e os termos identificados e cada documento, com a marca dos que foram usados.
+
+> **Cota:** cada consulta faz 2 chamadas de geração (entendimento + resposta); "Comparar os dois"
+> faz 3. Os embeddings usam a mesma chave, em cota própria.
 
 ---
 
@@ -325,7 +336,7 @@ SysFinan/
 │   │   │   ├── etapas.py               # Instrução e esquema (categorias ativas como enum)
 │   │   │   └── verificacao.py          # Regras da classificação
 │   │   └── agent3/
-│   │       └── Agent3.py               # Busca semântica e respostas RAG sobre contas
+│   │       └── Agent3.py               # RAG sobre os itens das notas (simples e embeddings)
 │   └── .env
 ├── frontend/                           # Interface web (TypeScript + React + Vite)
 │   ├── public/                         # Servidos na raiz do site, sem passar pelo build
@@ -343,7 +354,7 @@ SysFinan/
 │   │   ├── Confirmacao.tsx             # Janela de confirmação (exclusão lógica)
 │   │   ├── Cabecalho.tsx               # Título e subtítulo de cada tela (e o "← Voltar")
 │   │   ├── Extracao.tsx                # Upload do PDF, JSON extraído e análise da nota
-│   │   ├── ConsultaRAG.tsx             # Perguntas sobre contas e fontes recuperadas
+│   │   ├── ConsultaRAG.tsx             # Chat RAG: pergunta, resposta e contexto recuperado
 │   │   ├── AnaliseNota.tsx             # 2ª etapa: EXISTE/NÃO EXISTE no banco e lançamento
 │   │   ├── Etapas.tsx                  # Relatório das etapas (painel desativado no Extracao.tsx)
 │   │   ├── Listagem.tsx                # Tabela dos cadastros: busca, filtro por tipo, Todos, Inativos, ordenação
@@ -680,7 +691,7 @@ fechar o navegador e voltar depois do prazo exige novo login.
 O botão **Chave API**, no rodapé do menu, mostra a situação da chave (bolinha verde = **Ativa**,
 vermelha = **Não informada**). Ao clicar, abre uma janela com os 4 últimos caracteres da chave,
 onde é possível cadastrar, substituir ou remover a chave. A extração e as consultas RAG só ficam
-liberadas com a chave informada.
+liberadas com a chave informada (inclusive a busca RAG Simples, que usa o Gemini para entender a pergunta e redigir a resposta).
 
 Abaixo do botão **Entrar** aparece a versão: o commit do GitHub em que o front e a API estão
 rodando (no Render, o do deploy, via `RENDER_GIT_COMMIT`), como texto. Se front e

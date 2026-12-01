@@ -81,7 +81,7 @@ app.include_router(contas.router)
 gemini = ClienteGemini()
 agent1 = Agent1(gemini)  # extrai os dados do PDF
 agent2 = Agent2(gemini)  # classifica a despesa
-agent3 = Agent3()  # consultas RAG
+agent3 = Agent3(gemini)  # consultas RAG (mesma chave e cadeia de modelos)
 _chave_verificada_em: str | None = None
 
 
@@ -281,13 +281,13 @@ def consultar_rag(
     pergunta: PerguntaRAG, sessao: Session = Depends(obter_sessao)
 ) -> RespostaRAG:
     """Consulta notas por palavras-chave, embeddings ou compara as duas buscas."""
-    chave = gemini.api_key
-    if pergunta.modo != "simples" and not chave:
+    # Os dois modos usam o Gemini (entender a pergunta e redigir a resposta).
+    if not gemini.api_key_informada:
         raise HTTPException(
             status_code=400, detail="Informe a chave da API do Gemini antes de consultar."
         )
     try:
-        return agent3.run_query(pergunta.pergunta, sessao, chave, pergunta.modo)
+        return agent3.run_query(pergunta.pergunta, sessao, pergunta.modo)
     except genai_errors.ClientError as erro:
         if chave_recusada(erro):
             detalhe = "Chave do Gemini inválida ou sem permissão. Verifique a chave cadastrada."
