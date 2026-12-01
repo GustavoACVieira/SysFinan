@@ -36,6 +36,9 @@ STOP_WORDS = {
     "fiscal", "fiscais", "conta", "contas", "despesa", "despesas", "fornecedor",
     "fornecedores", "total",
     "quantos", "quantas", "quantidade", "quantidades",
+    "registram", "registrar", "registrou", "registra", "registraram", "registrado",
+    "mencionam", "menciona", "comprado", "comprados", "comprada", "compradas",
+    "comprar", "comprou", "compraram", "ainda", "quem", "sao",
 }
 TERMOS_ITEMIZADOS = {
     "quantidade", "quantos", "quantas", "litro", "unidade", "unitario", "preco"
@@ -183,12 +186,18 @@ class Agent3:
 
     @staticmethod
     def _singularizar(token: str) -> str:
+        if token == "quais":
+            return "qual"
+        if token == "itens":
+            return "item"
         if token in {"quantos", "quantas"}:
             return token
         if token.endswith("ais") and len(token) > 5:
             return token[:-3] + "al"
         if token.endswith("oes") and len(token) > 5:
             return token[:-3] + "ao"
+        if token.endswith("ores") and len(token) > 5:
+            return token[:-2]
         if token.endswith("s") and len(token) > 4:
             return token[:-1]
         return token
@@ -202,6 +211,25 @@ class Agent3:
                 if token not in STOP_WORDS and len(token) > 2
             )
         )
+
+    @classmethod
+    def _intencao(cls, pergunta: str) -> str:
+        tokens = set(cls._tokens(pergunta))
+        if tokens & {"conta", "pagar"} and tokens & {
+            "aberto", "aberta", "pendente", "pendentes", "vencida", "vencidas"
+        }:
+            return "situacao_pagamento"
+        if tokens & {"fornecedor", "quem"}:
+            if tokens & {"maior", "mais", "alto", "altos"}:
+                return "maiores_fornecedores"
+            return "fornecedores"
+        if tokens & {"quantos", "quantas", "quantidade", "litro", "unidade"}:
+            return "quantidade"
+        if tokens & {"item", "produto"}:
+            return "itens"
+        if tokens & {"quanto", "valor", "gastei", "gasto", "preco", "total"}:
+            return "total"
+        return "registros"
 
     def _retrieve_keywords(
         self, query: str, sessao: Session
@@ -308,6 +336,35 @@ class Agent3:
         return melhores_resultados[:LIMITE_FONTES]
 
     @staticmethod
+    def _combinar_recuperacoes(
+        semanticos: list[_DocumentoRecuperado],
+        palavras_chave: list[_DocumentoRecuperado],
+    ) -> list[_DocumentoRecuperado]:
+        por_id = {
+            item.documento.conta.idMovimentoContas: item for item in semanticos
+        }
+        for item in palavras_chave:
+            id_conta = item.documento.conta.idMovimentoContas
+            semantico = por_id.get(id_conta)
+            if semantico is None:
+                por_id[id_conta] = item
+            else:
+                por_id[id_conta] = _DocumentoRecuperado(
+                    documento=semantico.documento,
+                    relevancia=max(semantico.relevancia, item.relevancia),
+                    palavras=item.palavras,
+                )
+        return sorted(
+            por_id.values(),
+            key=lambda item: (
+                item.relevancia,
+                item.documento.conta.dataEmissao,
+                item.documento.conta.idMovimentoContas,
+            ),
+            reverse=True,
+        )[:LIMITE_FONTES]
+
+    @staticmethod
     def _formatar_reais(valor: Decimal) -> str:
         parte_inteira, centavos = f"{valor:,.2f}".split(".")
         return f"R$ {parte_inteira.replace(',', '.')},{centavos}"
@@ -342,11 +399,8 @@ class Agent3:
             ),
             start=Decimal("0"),
         )
-        nome_estrategia = (
-            "RAG Simples (palavras-chave)"
-            if estrategia == "simples"
-            else "RAG Embeddings (busca semântica)"
-        )
+        intencao = self._intencao(pergunta)
+        termos = self._termos_chave(pergunta)
         if not fontes:
             if estrategia == "simples" and not self._termos_chave(pergunta):
                 resposta = (
@@ -356,11 +410,52 @@ class Agent3:
             elif estrategia == "simples":
                 resposta = (
                     "A busca por palavras-chave não encontrou notas com os termos "
-                    f"{', '.join(self._termos_chave(pergunta))}."
+                    f"{', '.join(termos)}."
                 )
             else:
-                resposta = f"{nome_estrategia}: nenhuma nota correspondente foi encontrada."
-        else:
+                resposta = "Não encontrei notas relacionadas à pergunta."
+        elif intencao == "situacao_pagamento":
+            resposta = (
+                "O banco não registra se as contas foram pagas ou continuam em aberto; "
+                "por isso não posso confirmar a situação do pagamento."
+            )
+        elif intencao == "fornecedores":
+            fornecedores = sorted({fonte.fornecedor for fonte in fontes})
+            resposta = "Fornecedores encontrados: " + "; ".join(fornecedores) + "."
+        elif intencao == "maiores_fornecedores":
+            totais_por_fornecedor: dict[str, Decimal] = {}
+            for item in recuperados:
+                fornecedor = item.documento.conta.fornecedorCliente.razaoSocial
+                totais_por_fornecedor[fornecedor] = (
+                    totais_por_fornecedor.get(fornecedor, Decimal("0"))
+                    + Decimal(item.documento.conta.valorTotal)
+                )
+            maiores = sorted(
+                totais_por_fornecedor.items(),
+                key=lambda item: item[1],
+                reverse=True,
+            )[:5]
+            resposta = "Maiores fornecedores pelo valor total das notas recuperadas: " + "; ".join(
+                f"{fornecedor} ({self._formatar_reais(total)})"
+                for fornecedor, total in maiores
+            ) + "."
+        elif intencao == "quantidade":
+            resposta = (
+                "A base não armazena quantidades por produto. As notas relacionadas "
+                "estão listadas nas fontes abaixo."
+            )
+        elif intencao == "itens":
+            itens = sorted(
+                {
+                    item.strip()
+                    for fonte in fontes
+                    if fonte.descricao
+                    for item in fonte.descricao.split(";")
+                    if item.strip()
+                }
+            )
+            resposta = "Itens registrados: " + "; ".join(itens) + "."
+        elif intencao == "total":
             tokens_pergunta = set(self._tokens(pergunta))
             if tokens_pergunta & TERMOS_ITEMIZADOS:
                 limite_dado = (
@@ -369,14 +464,19 @@ class Agent3:
                 )
             else:
                 limite_dado = (
-                    "Esse valor soma notas completas; a base não armazena preço por produto "
-                    "para separar o custo exato de um item em notas com vários produtos."
+                    "A base armazena o valor total da nota, não o preço de cada produto."
                 )
             resposta = (
-                f"{nome_estrategia}: recuperei {len(fontes)} nota(s) relacionada(s). "
-                f"A soma dos valores totais dessas notas é {self._formatar_reais(total)}. "
-                f"{limite_dado}"
+                f"Soma dos valores totais das {len(fontes)} notas recuperadas: "
+                f"{self._formatar_reais(total)}. {limite_dado}"
             )
+        else:
+            registros = [
+                f"{fonte.numeroNotaFiscal or fonte.idMovimentoContas}: "
+                f"{fonte.fornecedor} — {fonte.descricao or 'descrição não informada'}"
+                for fonte in fontes
+            ]
+            resposta = "Registros encontrados: " + " | ".join(registros)
         return ResultadoRAG(
             estrategia=estrategia,
             resposta=resposta,
@@ -410,17 +510,19 @@ class Agent3:
                 ),
             )
 
-        estrategias = ("simples", "embeddings") if modo == "comparar" else (modo,)
         resultados: list[ResultadoRAG] = []
-        for estrategia in estrategias:
-            if estrategia == "simples":
-                recuperados = self._retrieve_keywords(pergunta, sessao)
-            else:
-                if cliente is None:
-                    raise RuntimeError("Informe a chave da API do Gemini antes de consultar.")
-                recuperados = self._retrieve_embeddings(pergunta, sessao, cliente)
+        palavras_chave = self._retrieve_keywords(pergunta, sessao)
+        if modo in {"simples", "comparar"}:
             resultados.append(
-                self._montar_resultado(estrategia, pergunta, recuperados)
+                self._montar_resultado("simples", pergunta, palavras_chave)
+            )
+        if modo in {"embeddings", "comparar"}:
+            if cliente is None:
+                raise RuntimeError("Informe a chave da API do Gemini antes de consultar.")
+            semanticos = self._retrieve_embeddings(pergunta, sessao, cliente)
+            recuperados = self._combinar_recuperacoes(semanticos, palavras_chave)
+            resultados.append(
+                self._montar_resultado("embeddings", pergunta, recuperados)
             )
 
         logger.info(
