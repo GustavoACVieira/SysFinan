@@ -52,26 +52,53 @@ export interface StatusChaveApi {
 export type ModoRAG = 'simples' | 'embeddings' | 'comparar'
 
 export interface FonteRAG {
+  /** "item:<id>" ou "nota:<id>" (nota lançada sem itens detalhados). */
+  chave: string
   idMovimentoContas: number
+  idItemContas: number | null
   numeroNotaFiscal: string | null
   dataEmissao: string
-  valorTotal: number
   fornecedor: string
   descricao: string | null
+  unidade: string | null
+  quantidade: number | null
+  valorUnitario: number | null
+  valorTotal: number
   classificacoes: string[]
   relevancia: number
   palavrasCorrespondentes: string[]
+  /** O modelo usou este documento na resposta. */
+  considerado: boolean
 }
 
 export interface ResultadoRAG {
   estrategia: Exclude<ModoRAG, 'comparar'>
   resposta: string
-  valorTotalNotas: number
+  /** Soma dos valores dos documentos usados na resposta (calculada no back-end). */
+  valorTotal: number | null
+  documentosRecuperados: number
+  documentosTotal: number
+  duracaoSegundos: number
+  modelo: string | null
+  tokensEntrada: number
+  tokensSaida: number
+  tokensTotal: number
   fontes: FonteRAG[]
+}
+
+export interface InterpretacaoRAG {
+  categorias: string[]
+  termos: string[]
+  fornecedor: string | null
+  modelo: string | null
+  duracaoSegundos: number
+  tokensEntrada: number
+  tokensSaida: number
 }
 
 export interface RespostaRAG {
   modo: ModoRAG
+  interpretacao: InterpretacaoRAG
   resultados: ResultadoRAG[]
 }
 

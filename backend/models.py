@@ -172,26 +172,56 @@ class SituacaoCategoria(BaseModel):
 
 
 class FonteRAG(BaseModel):
+    """Um documento recuperado do banco: um item de nota fiscal (ou a nota, se sem itens)."""
+
+    chave: str = Field(description='"item:<id>" ou "nota:<id>" (nota sem itens detalhados)')
     idMovimentoContas: int
+    idItemContas: int | None = None
     numeroNotaFiscal: str | None
     dataEmissao: date
-    valorTotal: float
     fornecedor: str
     descricao: str | None
+    unidade: str | None = None
+    quantidade: float | None = None
+    valorUnitario: float | None = None
+    valorTotal: float
     classificacoes: list[str]
     relevancia: float
     palavrasCorrespondentes: list[str] = Field(default_factory=list)
+    considerado: bool = Field(
+        default=False, description="true se o modelo usou o documento na resposta"
+    )
 
 
 class ResultadoRAG(BaseModel):
     estrategia: Literal["simples", "embeddings"]
     resposta: str
-    valorTotalNotas: float
+    valorTotal: float | None = Field(
+        default=None, description="Soma dos valores dos documentos usados na resposta"
+    )
+    documentosRecuperados: int
+    documentosTotal: int = Field(description="Documentos (itens) existentes na base ativa")
+    duracaoSegundos: float
+    modelo: str | None = None
+    tokensEntrada: int = 0
+    tokensSaida: int = 0
+    tokensTotal: int = 0
     fontes: list[FonteRAG]
+
+
+class InterpretacaoRAG(BaseModel):
+    categorias: list[str] = Field(default_factory=list)
+    termos: list[str] = Field(default_factory=list)
+    fornecedor: str | None = None
+    modelo: str | None = None
+    duracaoSegundos: float = 0.0
+    tokensEntrada: int = 0
+    tokensSaida: int = 0
 
 
 class RespostaRAG(BaseModel):
     modo: Literal["simples", "embeddings", "comparar"]
+    interpretacao: InterpretacaoRAG
     resultados: list[ResultadoRAG]
 
 

@@ -168,3 +168,34 @@ class ClienteGemini:
             return resposta, modelo
 
         raise ultimo_erro  # type: ignore[misc]
+
+    # -----------------------------------------------------------------------
+    # Embeddings
+    # -----------------------------------------------------------------------
+
+    def embeddings(
+        self,
+        modelo: str,
+        textos: list[str],
+        tarefa: str,
+        dimensoes: int | None = None,
+    ) -> list[list[float]]:
+        """Vetores dos textos (mesma ordem). `tarefa`: RETRIEVAL_QUERY ou RETRIEVAL_DOCUMENT.
+
+        Nao percorre a cadeia de modelos: embeddings tem modelo proprio e os vetores
+        guardados no banco so servem se vierem sempre do mesmo modelo.
+        """
+        resposta = self._obter_client().models.embed_content(
+            model=modelo,
+            contents=textos,
+            config=types.EmbedContentConfig(task_type=tarefa, output_dimensionality=dimensoes),
+        )
+        vetores = resposta.embeddings
+        if vetores is None or len(vetores) != len(textos):
+            raise RuntimeError("O Gemini não devolveu embeddings para todos os textos.")
+        saida: list[list[float]] = []
+        for vetor in vetores:
+            if not vetor.values:
+                raise RuntimeError("O Gemini devolveu um embedding vazio.")
+            saida.append([float(v) for v in vetor.values])
+        return saida

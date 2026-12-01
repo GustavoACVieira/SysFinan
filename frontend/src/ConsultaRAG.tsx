@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { consultarRAG, SessaoExpirada } from './api'
 import Cabecalho from './Cabecalho'
-import type { ModoRAG, RespostaRAG } from './types'
+import type { FonteRAG, ModoRAG, ResultadoRAG, RespostaRAG } from './types'
 
 interface Props {
   chaveInformada: boolean
@@ -10,6 +10,8 @@ interface Props {
 }
 
 const moeda = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' })
+const numero = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 4 })
+const inteiro = new Intl.NumberFormat('pt-BR')
 
 const MODOS: { id: ModoRAG; titulo: string }[] = [
   { id: 'simples', titulo: 'RAG Simples' },
@@ -17,38 +19,151 @@ const MODOS: { id: ModoRAG; titulo: string }[] = [
   { id: 'comparar', titulo: 'Comparar os dois' },
 ]
 
-const SUGESTOES = [
-  'Quanto foi o kit de bucha?',
-  'Quanto gastei com parafuso?',
-  'Quais notas mencionam peças de manutenção?',
-  'Quais fornecedores registram compras de diesel?',
-]
+const ROTULOS = {
+  simples: { selo: 'SIMPLES', titulo: 'RAG Simples (palavras-chave)' },
+  embeddings: { selo: 'EMBEDDINGS', titulo: 'RAG Embeddings (busca semântica)' },
+} as const
 
 function dataPtBr(data: string): string {
   return new Date(`${data}T00:00:00`).toLocaleDateString('pt-BR')
 }
 
-export default function ConsultaRAG({
-  chaveInformada,
-  aoInformarChave,
-  aoExpirarSessao,
-}: Props) {
+/** Destaca as citações [item:12, movimento:3] que o modelo coloca na resposta. */
+function comCitacoes(texto: string) {
+  return texto.split(/(\[(?:item|nota|movimento):[^\]]*\])/g).map((parte, i) =>
+    parte.startsWith('[') ? (
+      <span className="rag-citacao" key={i}>
+        {parte}
+      </span>
+    ) : (
+      parte
+    ),
+  )
+}
+
+/** Parágrafos e marcadores ("- ") da resposta, sem precisar de uma biblioteca de Markdown. */
+function Resposta({ texto }: { texto: string }) {
+  const blocos: { tipo: 'p' | 'ul'; linhas: string[] }[] = []
+  for (const linha of texto.split('\n').map((l) => l.trim())) {
+    if (!linha) continue
+    const marcador = /^[-•*]\s+/.test(linha)
+    const tipo = marcador ? 'ul' : 'p'
+    const conteudo = marcador ? linha.replace(/^[-•*]\s+/, '') : linha
+    const ultimo = blocos[blocos.length - 1]
+    if (tipo === 'ul' && ultimo?.tipo === 'ul') ultimo.linhas.push(conteudo)
+    else blocos.push({ tipo, linhas: [conteudo] })
+  }
+  return (
+    <div className="rag-resposta">
+      {blocos.map((bloco, i) =>
+        bloco.tipo === 'ul' ? (
+          <ul key={i}>
+            {bloco.linhas.map((l, j) => (
+              <li key={j}>{comCitacoes(l)}</li>
+            ))}
+          </ul>
+        ) : (
+          <p key={i}>{comCitacoes(bloco.linhas[0])}</p>
+        ),
+      )}
+    </div>
+  )
+}
+
+function Fonte({ fonte, estrategia }: { fonte: FonteRAG; estrategia: ResultadoRAG['estrategia'] }) {
+  return (
+    <li>
+      <strong>
+        {fonte.descricao ?? 'Sem descrição'}
+        {fonte.considerado && <span className="rag-usado">usado na resposta</span>}
+      </strong>
+      <span>
+        {fonte.quantidade !== null && fonte.valorUnitario !== null
+          ? `${numero.format(fonte.quantidade)} ${fonte.unidade ?? 'UN'} × ${moeda.format(fonte.valorUnitario)} = `
+          : 'Nota sem itens detalhados: '}
+        {moeda.format(fonte.valorTotal)}
+      </span>
+      <span>
+        {fonte.numeroNotaFiscal ? `NF ${fonte.numeroNotaFiscal}` : `Conta ${fonte.idMovimentoContas}`} ·{' '}
+        {dataPtBr(fonte.dataEmissao)} · {fonte.fornecedor}
+      </span>
+      {fonte.classificacoes.length > 0 && <span>Categoria: {fonte.classificacoes.join(', ')}</span>}
+      <span>
+        {estrategia === 'simples'
+          ? `Palavras encontradas: ${fonte.palavrasCorrespondentes.join(', ') || 'categoria identificada'}`
+          : `Similaridade semântica: ${(fonte.relevancia * 100).toFixed(1)}%`}
+      </span>
+    </li>
+  )
+}
+
+function CartaoResultado({
+  item,
+  interpretacao,
+}: {
+  item: ResultadoRAG
+  interpretacao: RespostaRAG['interpretacao']
+}) {
+  const rotulo = ROTULOS[item.estrategia]
+  return (
+    <section className="rag-cartao">
+      <h2>
+        <span className={`rag-selo rag-selo-${item.estrategia}`}>{rotulo.selo}</span>
+        {rotulo.titulo}
+      </h2>
+      <Resposta texto={item.resposta} />
+      <p className="rag-rodape">
+        {item.documentosRecuperados} de {item.documentosTotal} documentos recuperados ·{' '}
+        {item.duracaoSegundos.toLocaleString('pt-BR', { minimumFractionDigits: 1 })} s
+        {item.modelo && (
+          <>
+            {' '}
+            · {item.modelo} · tokens: {inteiro.format(item.tokensEntrada)} entrada,{' '}
+            {inteiro.format(item.tokensSaida)} saída (total {inteiro.format(item.tokensTotal)})
+          </>
+        )}
+      </p>
+      <details className="rag-contexto">
+        <summary>Ver contexto recuperado do banco</summary>
+        <p className="rag-interpretacao">
+          Categoria identificada:{' '}
+          <strong>{interpretacao.categorias.join(', ') || 'nenhuma específica'}</strong>
+          {interpretacao.termos.length > 0 && <> · Termos: {interpretacao.termos.join(', ')}</>}
+          {interpretacao.fornecedor && <> · Fornecedor: {interpretacao.fornecedor}</>}
+        </p>
+        {item.fontes.length ? (
+          <ul className="fontes-rag">
+            {item.fontes.map((fonte) => (
+              <Fonte key={fonte.chave} fonte={fonte} estrategia={item.estrategia} />
+            ))}
+          </ul>
+        ) : (
+          <p className="dica">Nenhum documento foi recuperado por esta estratégia.</p>
+        )}
+      </details>
+    </section>
+  )
+}
+
+export default function ConsultaRAG({ chaveInformada, aoInformarChave, aoExpirarSessao }: Props) {
   const [pergunta, setPergunta] = useState('')
   const [modo, setModo] = useState<ModoRAG>('simples')
+  const [enviada, setEnviada] = useState<string | null>(null)
   const [resultado, setResultado] = useState<RespostaRAG | null>(null)
   const [erro, setErro] = useState<string | null>(null)
   const [carregando, setCarregando] = useState(false)
-  const precisaChave = modo !== 'simples'
 
   async function consultar(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!pergunta.trim()) return
+    const texto = pergunta.trim()
+    if (!texto || carregando) return
 
     setCarregando(true)
     setErro(null)
     setResultado(null)
+    setEnviada(texto)
     try {
-      setResultado(await consultarRAG(pergunta.trim(), modo))
+      setResultado(await consultarRAG(texto, modo))
     } catch (e) {
       if (e instanceof SessaoExpirada) return aoExpirarSessao()
       setErro(e instanceof Error ? e.message : 'Erro inesperado ao consultar as notas')
@@ -57,9 +172,10 @@ export default function ConsultaRAG({
     }
   }
 
-  function selecionarModo(novoModo: ModoRAG) {
-    setModo(novoModo)
+  function selecionarModo(novo: ModoRAG) {
+    setModo(novo)
     setResultado(null)
+    setEnviada(null)
     setErro(null)
   }
 
@@ -67,76 +183,57 @@ export default function ConsultaRAG({
     <>
       <Cabecalho
         titulo="Consultar notas fiscais"
-        subtitulo="Pesquise todo o histórico de contas a pagar ativas por palavras-chave ou significado."
+        subtitulo="Pergunte sobre as compras: o sistema encontra a categoria e os itens nas notas."
       />
 
       <section className="painel">
-        <h2>Consulta financeira</h2>
+        <h2>Pergunta</h2>
+        <p className="dica">Escolha o tipo de busca e digite a pergunta</p>
         <form onSubmit={consultar}>
-          <div className="campo">
-            <span className="campo-rotulo">Tipo de busca</span>
-            <div className="rag-modos" role="group" aria-label="Tipo de busca RAG">
-              {MODOS.map((opcao) => (
-                <button
-                  type="button"
-                  key={opcao.id}
-                  className={`rag-modo${modo === opcao.id ? ' rag-modo-ativo' : ''}`}
-                  aria-pressed={modo === opcao.id}
-                  onClick={() => selecionarModo(opcao.id)}
-                  disabled={carregando}
-                >
-                  {opcao.titulo}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <label className="campo">
-            <span className="campo-rotulo">Sua pergunta</span>
-            <textarea
-              className="entrada entrada-rag"
-              value={pergunta}
-              onChange={(event) => setPergunta(event.target.value)}
-              maxLength={2000}
-              rows={4}
-              placeholder="Ex.: Quanto gastei com parafusos?"
-              disabled={carregando}
-              required
-            />
-          </label>
-
-          <div className="rag-sugestoes" aria-label="Sugestões de perguntas">
-            {SUGESTOES.map((sugestao) => (
+          <div className="rag-modos" role="group" aria-label="Tipo de busca RAG">
+            {MODOS.map((opcao) => (
               <button
                 type="button"
-                key={sugestao}
-                className="rag-sugestao"
-                onClick={() => setPergunta(sugestao)}
+                key={opcao.id}
+                className={`rag-modo${modo === opcao.id ? ' rag-modo-ativo' : ''}`}
+                aria-pressed={modo === opcao.id}
+                onClick={() => selecionarModo(opcao.id)}
                 disabled={carregando}
               >
-                {sugestao}
+                {opcao.titulo}
               </button>
             ))}
           </div>
 
+          <textarea
+            className="entrada entrada-rag"
+            aria-label="Sua pergunta"
+            value={pergunta}
+            onChange={(event) => setPergunta(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.shiftKey) {
+                event.preventDefault()
+                event.currentTarget.form?.requestSubmit()
+              }
+            }}
+            maxLength={2000}
+            rows={3}
+            disabled={carregando}
+            required
+          />
+
           <button
             type="submit"
-            className="botao-primario"
-            disabled={carregando || !pergunta.trim() || (precisaChave && !chaveInformada)}
+            className="botao-primario rag-consultar"
+            disabled={carregando || !pergunta.trim() || !chaveInformada}
           >
-            {carregando ? 'Consultando…' : 'Consultar'}
+            {carregando ? 'CONSULTANDO…' : 'CONSULTAR'}
           </button>
         </form>
 
-        {carregando && (
+        {!chaveInformada && (
           <p className="dica">
-            Pesquisando as contas ativas. A primeira consulta com embeddings pode levar mais
-            tempo para indexar o histórico.
-          </p>
-        )}
-        {precisaChave && !chaveInformada && (
-          <p className="dica">
-            Para usar embeddings ou comparar as buscas,{' '}
+            Para consultar,{' '}
             <button type="button" className="botao-link" onClick={aoInformarChave}>
               informe a chave da API do Gemini
             </button>
@@ -146,54 +243,26 @@ export default function ConsultaRAG({
         {erro && <p className="erro">{erro}</p>}
       </section>
 
-      {resultado && (
-        <div className="resultados-rag">
-          {resultado.resultados.map((item) => (
-            <section className="painel painel-rag-resultado" key={item.estrategia}>
-              <h2>
-                {item.estrategia === 'simples'
-                  ? 'RAG Simples (palavras-chave)'
-                  : 'RAG Embeddings (busca semântica)'}
-              </h2>
-              <p className="resposta-rag">{item.resposta}</p>
-              <p className="rag-total">
-                Soma dos valores totais das notas:{' '}
-                <strong>{moeda.format(item.valorTotalNotas)}</strong>
-              </p>
-
-              <details className="rag-contexto" open>
-                <summary>Ver contexto recuperado do banco ({item.fontes.length})</summary>
-                {item.fontes.length ? (
-                  <ul className="fontes-rag">
-                    {item.fontes.map((fonte) => (
-                      <li key={fonte.idMovimentoContas}>
-                        <strong>
-                          {fonte.numeroNotaFiscal
-                            ? `Nota fiscal ${fonte.numeroNotaFiscal}`
-                            : `Conta ${fonte.idMovimentoContas}`}
-                        </strong>
-                        <span>
-                          {fonte.fornecedor} · {dataPtBr(fonte.dataEmissao)} ·{' '}
-                          {moeda.format(fonte.valorTotal)}
-                        </span>
-                        {fonte.descricao && <span>Itens registrados: {fonte.descricao}</span>}
-                        {fonte.classificacoes.length > 0 && (
-                          <span>Classificação: {fonte.classificacoes.join(', ')}</span>
-                        )}
-                        <span>
-                          {item.estrategia === 'simples'
-                            ? `Correspondência por palavras-chave: ${fonte.palavrasCorrespondentes.join(', ')} (${(fonte.relevancia * 100).toFixed(0)}%)`
-                            : `Similaridade semântica: ${(fonte.relevancia * 100).toFixed(1)}%`}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="dica">Nenhuma nota foi recuperada por esta estratégia.</p>
-                )}
-              </details>
-            </section>
-          ))}
+      {enviada && (
+        <div className="rag-conversa">
+          <p className="rag-pergunta">{enviada}</p>
+          {carregando && (
+            <p className="dica" role="status">
+              Pesquisando nas notas fiscais. Na primeira consulta com embeddings, a indexação dos
+              itens pode levar mais tempo.
+            </p>
+          )}
+          {resultado && (
+            <div className="resultados-rag">
+              {resultado.resultados.map((item) => (
+                <CartaoResultado
+                  key={item.estrategia}
+                  item={item}
+                  interpretacao={resultado.interpretacao}
+                />
+              ))}
+            </div>
+          )}
         </div>
       )}
     </>
