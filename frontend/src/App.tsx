@@ -11,6 +11,7 @@ import Cabecalho from './Cabecalho'
 import ChaveApi from './ChaveApi'
 import Classificacoes from './Classificacoes'
 import Contas from './Contas'
+import ConsultaRAG from './ConsultaRAG'
 import Extracao from './Extracao'
 import Login from './Login'
 import Marca from './Marca'
@@ -28,6 +29,7 @@ const SESSAO_TERMINOU = 'Sua sessão terminou. Entre novamente.'
 /** Telas do menu; o id vai no endereço (#fornecedores), para o voltar do navegador funcionar. */
 const TELAS = {
   nota: { menu: 'Lançar nota fiscal', icone: IconeNota },
+  rag: { menu: 'Consultar notas', icone: IconeRag },
   pessoas: { menu: 'Pessoas', icone: IconePessoas },
   classificacoes: { menu: 'Classificações', icone: IconeClassificacao },
   contas: { menu: 'Contas', icone: IconeConta },
@@ -41,6 +43,7 @@ type Tela = keyof typeof TELAS
  */
 const SECOES: { titulo: string; telas: Tela[] }[] = [
   { titulo: 'Lançamento', telas: ['nota'] },
+  { titulo: 'Consultas', telas: ['rag'] },
   { titulo: 'Cadastros', telas: ['pessoas', 'classificacoes', 'contas'] },
 ]
 
@@ -234,6 +237,13 @@ export default function App() {
           />
         </div>
 
+        {tela === 'rag' && (
+          <ConsultaRAG
+            chaveInformada={status?.informada ?? false}
+            aoInformarChave={() => setJanelaChave(true)}
+            aoExpirarSessao={expirarSessao}
+          />
+        )}
         {tela === 'pessoas' && <Pessoas aoExpirarSessao={expirarSessao} />}
         {tela === 'classificacoes' && <Classificacoes aoExpirarSessao={expirarSessao} />}
         {tela === 'contas' && (
@@ -317,6 +327,14 @@ function IconeNota() {
   )
 }
 
+function IconeRag() {
+  return (
+    <Icone>
+      <circle cx="11" cy="11" r="7" />
+      <path d="m20 20-4-4M8 11h6M11 8v6" />
+    </Icone>
+  )
+}
 
 function IconePessoas() {
   return (

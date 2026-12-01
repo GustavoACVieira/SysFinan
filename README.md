@@ -236,11 +236,33 @@ despesas (marcando o que foi cadastrado agora) e as parcelas, e um atalho para a
 
 ---
 
+## Agent3 — consultas RAG
+
+A tela **Consultar notas** permite perguntar sobre as contas a pagar ativas. O `POST
+/rag/consultar` recebe `{ "pergunta": "..." }`, gera embeddings dos registros e da pergunta
+com o Gemini, ordena os registros pela similaridade do cosseno e envia até 20 fontes ao
+modelo para gerar uma resposta fundamentada. A resposta inclui os IDs, números das notas,
+fornecedores, datas, valores e similaridade das fontes consultadas.
+
+O retriever percorre todo o histórico de contas a pagar ativas em lotes de 20 e seleciona as 20
+mais semelhantes à pergunta; o limite do lote não restringe a pesquisa às notas recentes. Os
+embeddings são persistidos na tabela `RAG_VETORES_NOTAS`, em uma coluna JSON, indexados pelo ID
+da conta e pelo hash dos dados; mudanças nos registros geram embeddings atualizados. A
+similaridade é calculada pela API, sem exigir extensão vetorial ou outro serviço, mantendo
+compatibilidade com MySQL e PostgreSQL. O índice persiste quando a API reinicia; na primeira
+consulta, os embeddings faltantes são criados. Para perguntas de total, a resposta usa os até 20
+registros recuperados e pode não incluir outros registros relevantes além desse limite.
+
+O Agent3 usa a mesma chave Gemini cadastrada na aplicação; ela continua apenas em memória. A
+rota exige sessão autenticada e rejeita perguntas vazias ou maiores que 2.000 caracteres.
+
+---
+
 ## Stack
 
 | Camada | Tecnologia |
 |--------|------------|
-| Banco de dados | MySQL |
+| Banco de dados | MySQL ou PostgreSQL |
 | Framework (API) | FastAPI |
 | IA / Agents | Python + Gemini |
 | Front-end | TypeScript (React + Vite) |
@@ -252,8 +274,8 @@ despesas (marcando o que foi cadastrado agora) e as parcelas, e um atalho para a
 ```
 SysFinan/
 ├── backend/                            # API e Agents (Python)
-│   ├── main.py                         # FastAPI: login, chave da API e POST /extrair
-│   ├── models.py                       # Esquemas Pydantic: etapas, nota completa e verificação
+│   ├── main.py                         # FastAPI: login, chave da API, extração e consulta RAG
+│   ├── models.py                       # Esquemas Pydantic: etapas, nota completa e respostas
 │   ├── seguranca.py                    # Login do admin e sessões (token Bearer, inatividade)
 │   ├── banco.py                        # Conexão com o MySQL (SQLAlchemy) e sessões
 │   ├── tabelas.py                      # Tabelas do banco e seed das categorias padrão
@@ -266,11 +288,13 @@ SysFinan/
 │   ├── sql/criar_banco.sql             # Cria o schema e o usuário no MySQL (rodar no Workbench)
 │   ├── categorias.py                   # Categorias de despesa do agent (RepositorioCategorias)
 │   ├── agents/
-│   │   └── agent1/
+│   │   ├── agent1/
 │   │       ├── __init__.py
 │   │       ├── manipulacao_dados.py    # class Agent1 -> extrair_dados(file_path)
 │   │       ├── etapas.py               # Ordem das etapas, instruções e esquema de cada uma
 │   │       └── verificacao.py          # Regras que aprovam/reprovam cada etapa
+│   │   └── agent3/
+│   │       └── Agent3.py               # Busca semântica e respostas RAG sobre contas
 │   └── .env
 ├── frontend/                           # Interface web (TypeScript + React + Vite)
 │   ├── public/                         # Servidos na raiz do site, sem passar pelo build
@@ -288,6 +312,7 @@ SysFinan/
 │   │   ├── Confirmacao.tsx             # Janela de confirmação (exclusão lógica)
 │   │   ├── Cabecalho.tsx               # Título e subtítulo de cada tela (e o "← Voltar")
 │   │   ├── Extracao.tsx                # Upload do PDF, JSON extraído e análise da nota
+│   │   ├── ConsultaRAG.tsx             # Perguntas sobre contas e fontes recuperadas
 │   │   ├── AnaliseNota.tsx             # 2ª etapa: EXISTE/NÃO EXISTE no banco e lançamento
 │   │   ├── Etapas.tsx                  # Relatório das etapas (painel desativado no Extracao.tsx)
 │   │   ├── Listagem.tsx                # Tabela dos cadastros: busca, filtro por tipo, Todos, Inativos, ordenação
@@ -609,8 +634,8 @@ fechar o navegador e voltar depois do prazo exige novo login.
 
 O botão **Chave API**, no rodapé do menu, mostra a situação da chave (bolinha verde = **Ativa**,
 vermelha = **Não informada**). Ao clicar, abre uma janela com os 4 últimos caracteres da chave,
-onde é possível cadastrar, substituir ou remover a chave. O botão
-**EXTRAIR DADOS** só fica liberado com a chave informada.
+onde é possível cadastrar, substituir ou remover a chave. A extração e as consultas RAG só ficam
+liberadas com a chave informada.
 
 Abaixo do botão **Entrar** aparece a versão: o commit do GitHub em que o front e a API estão
 rodando (no Render, o do deploy, via `RENDER_GIT_COMMIT`), como texto. Se front e

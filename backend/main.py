@@ -15,7 +15,8 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from google.genai import errors as genai_errors
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy.orm import Session
 
 load_dotenv(Path(__file__).with_name(".env"))
 
@@ -25,7 +26,8 @@ import contas  # noqa: E402
 import erros  # noqa: E402
 import lancamento  # noqa: E402
 import pessoas  # noqa: E402
-from banco import criar_tabelas  # noqa: E402
+from agents.agent3.Agent3 import Agent3  # noqa: E402
+from banco import criar_tabelas, obter_sessao  # noqa: E402
 from agents.agent1.manipulacao_dados import (  # noqa: E402
     Agent1,
     ChaveInvalida,
@@ -33,7 +35,7 @@ from agents.agent1.manipulacao_dados import (  # noqa: E402
     VerificacaoIndisponivel,
     chave_recusada,
 )
-from models import Categoria, ResultadoExtracao, SituacaoCategoria  # noqa: E402
+from models import Categoria, RespostaRAG, ResultadoExtracao, SituacaoCategoria  # noqa: E402
 from seguranca import Credenciais, Sessao, autenticar, encerrar, exigir_login  # noqa: E402
 
 TAMANHO_MAXIMO = 20 * 1024 * 1024  # limite de PDF enviado inline ao Gemini
@@ -72,6 +74,7 @@ app.include_router(lancamento.router)
 app.include_router(contas.router)
 
 agent1 = Agent1()
+agent3 = Agent3()
 _chave_verificada_em: str | None = None
 
 
@@ -83,6 +86,18 @@ class StatusChaveApi(BaseModel):
     informada: bool
     mascara: str | None = None
     verificadaEm: str | None = None
+
+
+class PerguntaRAG(BaseModel):
+    pergunta: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("pergunta")
+    @classmethod
+    def _pergunta_nao_vazia(cls, pergunta: str) -> str:
+        pergunta = pergunta.strip()
+        if not pergunta:
+            raise ValueError("Informe uma pergunta para consultar.")
+        return pergunta
 
 
 @app.get("/health")
@@ -247,3 +262,39 @@ async def extrair(arquivo: UploadFile = File(...)) -> ResultadoExtracao:
         ) from erro
     finally:
         caminho.unlink(missing_ok=True)
+
+
+@app.post(
+    "/rag/consultar",
+    response_model=RespostaRAG,
+    dependencies=[Depends(exigir_login)],
+)
+def consultar_rag(
+    pergunta: PerguntaRAG, sessao: Session = Depends(obter_sessao)
+) -> RespostaRAG:
+    """Busca notas fiscais semanticamente semelhantes e gera resposta com fontes."""
+    chave = agent1.api_key
+    if not chave:
+        raise HTTPException(
+            status_code=400, detail="Informe a chave da API do Gemini antes de consultar."
+        )
+    try:
+        return agent3.run_query(pergunta.pergunta, sessao, chave)
+    except genai_errors.ClientError as erro:
+        if chave_recusada(erro):
+            detalhe = "Chave do Gemini inválida ou sem permissão. Verifique a chave cadastrada."
+        elif erro.code == 429:
+            detalhe = "Cota da API do Gemini esgotada. Aguarde a renovação ou use outra chave."
+        else:
+            detalhe = f"Requisição recusada pelo Gemini: {erro.message}"
+        raise HTTPException(status_code=502, detail=detalhe) from erro
+    except genai_errors.ServerError as erro:
+        raise HTTPException(
+            status_code=503, detail="Gemini indisponível no momento. Tente novamente."
+        ) from erro
+    except httpx.TimeoutException as erro:
+        raise HTTPException(
+            status_code=504, detail="O Gemini não respondeu a tempo. Tente novamente."
+        ) from erro
+    except RuntimeError as erro:
+        raise HTTPException(status_code=502, detail=str(erro)) from erro

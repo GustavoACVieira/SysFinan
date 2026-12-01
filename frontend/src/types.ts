@@ -36,6 +36,20 @@ export interface StatusChaveApi {
   verificadaEm: string | null
 }
 
+export interface FonteRAG {
+  idMovimentoContas: number
+  numeroNotaFiscal: string | null
+  dataEmissao: string
+  valorTotal: number
+  fornecedor: string
+  similaridade: number
+}
+
+export interface RespostaRAG {
+  resposta: string
+  fontes: FonteRAG[]
+}
+
 export type StatusEtapa = 'concluida' | 'falhou' | 'nao_executada'
 
 export interface VerificacaoEtapa {

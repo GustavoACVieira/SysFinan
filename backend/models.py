@@ -4,6 +4,7 @@ Os campos usam camelCase porque estes modelos sao o response_schema enviado ao
 Gemini e tambem o JSON devolvido ao front (ver frontend/src/types.ts).
 """
 
+from datetime import date
 from enum import Enum
 
 from pydantic import BaseModel, Field
@@ -150,6 +151,20 @@ class Categoria(BaseModel):
 class SituacaoCategoria(BaseModel):
     nome: str
     ativa: bool
+
+
+class FonteRAG(BaseModel):
+    idMovimentoContas: int
+    numeroNotaFiscal: str | None
+    dataEmissao: date
+    valorTotal: float
+    fornecedor: str
+    similaridade: float
+
+
+class RespostaRAG(BaseModel):
+    resposta: str
+    fontes: list[FonteRAG]
 
 
 class ResultadoExtracao(BaseModel):

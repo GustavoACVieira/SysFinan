@@ -358,6 +358,33 @@ h1 {
   line-height: 1.65;
 }
 
+.resposta-rag {
+  margin: 0;
+  line-height: 1.65;
+  white-space: pre-wrap;
+}
+
+.fontes-rag {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fontes-rag li {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--borda);
+}
+
+.fontes-rag span {
+  color: var(--texto-suave);
+  font-size: 0.9rem;
+}
+
 .barra-acoes {
   display: flex;
   flex-wrap: wrap;

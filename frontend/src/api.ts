@@ -10,6 +10,7 @@ import type {
   Pessoa,
   PessoaEntrada,
   ResultadoExtracao,
+  RespostaRAG,
   StatusChaveApi,
 } from './types'
 
@@ -148,6 +149,15 @@ export async function extrairDados(arquivo: File): Promise<ResultadoExtracao> {
 
   const resposta = await requisitar('/extrair', { method: 'POST', body: formData }, 'Falha na extração')
   return (await resposta.json()) as ResultadoExtracao
+}
+
+/** Consulta as contas a pagar com busca semântica e geração baseada nas fontes. */
+export async function consultarRAG(pergunta: string): Promise<RespostaRAG> {
+  return pedirJson(
+    '/rag/consultar',
+    comCorpo('POST', { pergunta }),
+    'Falha ao consultar as notas fiscais',
+  )
 }
 
 // ---------------------------------------------------------------------------
