@@ -27,15 +27,18 @@ import contas  # noqa: E402
 import erros  # noqa: E402
 import lancamento  # noqa: E402
 import pessoas  # noqa: E402
+from agents.agent1 import Agent1  # noqa: E402
+from agents.agent2 import Agent2  # noqa: E402
 from agents.agent3.Agent3 import Agent3  # noqa: E402
-from banco import criar_tabelas, obter_sessao  # noqa: E402
-from agents.agent1.manipulacao_dados import (  # noqa: E402
-    Agent1,
+from agents.etapa import DocumentoInvalido  # noqa: E402
+from agents.gemini import (  # noqa: E402
     ChaveInvalida,
-    DocumentoInvalido,
+    ClienteGemini,
     VerificacaoIndisponivel,
     chave_recusada,
 )
+from agents.pipeline import processar_nota  # noqa: E402
+from banco import criar_tabelas, obter_sessao  # noqa: E402
 from models import Categoria, RespostaRAG, ResultadoExtracao, SituacaoCategoria  # noqa: E402
 from seguranca import Credenciais, Sessao, autenticar, encerrar, exigir_login  # noqa: E402
 
@@ -74,8 +77,11 @@ app.include_router(classificacoes.router)
 app.include_router(lancamento.router)
 app.include_router(contas.router)
 
-agent1 = Agent1()
-agent3 = Agent3()
+# Uma chave (em memoria) e uma cadeia de modelos para o Agent1 e o Agent2.
+gemini = ClienteGemini()
+agent1 = Agent1(gemini)  # extrai os dados do PDF
+agent2 = Agent2(gemini)  # classifica a despesa
+agent3 = Agent3()  # consultas RAG
 _chave_verificada_em: str | None = None
 
 
@@ -139,7 +145,7 @@ def versao() -> Versao:
 
 
 def status_chave() -> StatusChaveApi:
-    chave = agent1.api_key
+    chave = gemini.api_key
     if not chave:
         return StatusChaveApi(informada=False)
     return StatusChaveApi(
@@ -174,14 +180,14 @@ def salvar_chave_api(nova: NovaChaveApi) -> StatusChaveApi:
     if not chave:
         raise HTTPException(status_code=400, detail="Informe a chave da API.")
     try:
-        Agent1.verificar_api_key(chave)
+        ClienteGemini.verificar_api_key(chave)
     except ChaveInvalida as erro:
         raise HTTPException(status_code=400, detail=str(erro)) from erro
     except VerificacaoIndisponivel as erro:
         raise HTTPException(status_code=503, detail=str(erro)) from erro
 
     # Fica so em memoria: nao e gravada em disco e se perde quando o servidor reinicia.
-    agent1.definir_api_key(chave)
+    gemini.definir_api_key(chave)
     _chave_verificada_em = datetime.now(timezone.utc).isoformat(timespec="seconds")
     return status_chave()
 
@@ -189,7 +195,7 @@ def salvar_chave_api(nova: NovaChaveApi) -> StatusChaveApi:
 @app.delete("/chave-api", response_model=StatusChaveApi, dependencies=[Depends(exigir_login)])
 def remover_chave_api() -> StatusChaveApi:
     global _chave_verificada_em
-    agent1.definir_api_key(None)
+    gemini.definir_api_key(None)
     _chave_verificada_em = None
     return status_chave()
 
@@ -213,8 +219,8 @@ def alterar_situacao_categoria(situacao: SituacaoCategoria) -> Categoria:
     "/extrair", response_model=ResultadoExtracao, dependencies=[Depends(exigir_login)]
 )
 async def extrair(arquivo: UploadFile = File(...)) -> ResultadoExtracao:
-    """Recebe o PDF da nota fiscal e devolve os dados extraídos pelo Agent1."""
-    if not agent1.api_key_informada:
+    """Recebe o PDF da nota: o Agent1 extrai os dados e o Agent2 classifica a despesa."""
+    if not gemini.api_key_informada:
         raise HTTPException(
             status_code=400, detail="Informe a chave da API do Gemini antes de extrair."
         )
@@ -234,7 +240,7 @@ async def extrair(arquivo: UploadFile = File(...)) -> ResultadoExtracao:
 
     try:
         # A chamada ao Gemini é bloqueante: roda fora do event loop.
-        return await run_in_threadpool(agent1.extrair_dados, caminho)
+        return await run_in_threadpool(processar_nota, agent1, agent2, caminho)
     except DocumentoInvalido as erro:
         raise HTTPException(status_code=422, detail=str(erro)) from erro
     except RuntimeError as erro:
@@ -275,7 +281,7 @@ def consultar_rag(
     pergunta: PerguntaRAG, sessao: Session = Depends(obter_sessao)
 ) -> RespostaRAG:
     """Consulta notas por palavras-chave, embeddings ou compara as duas buscas."""
-    chave = agent1.api_key
+    chave = gemini.api_key
     if pergunta.modo != "simples" and not chave:
         raise HTTPException(
             status_code=400, detail="Informe a chave da API do Gemini antes de consultar."

@@ -1,31 +1,19 @@
-"""Etapas do Agent1: cada uma tem seu esquema Pydantic, sua instrucao e seu verificador."""
+"""Etapas do Agent1 (extracao do PDF): cada uma tem seu esquema, sua instrucao e seu verificador."""
 
-import json
-from collections.abc import Callable
-from dataclasses import dataclass, field
-from enum import Enum
-from typing import Any
+from pydantic import Field
 
-from google.genai import types
-from pydantic import BaseModel, Field, create_model
+from models import EsquemaFinanceiro, EsquemaIdentificacao, EsquemaItens
 
-import categorias
-from models import (
-    EsquemaFinanceiro,
-    EsquemaIdentificacao,
-    EsquemaProdutos,
-    NovaCategoria,
-)
-
+from ..etapa import Etapa
 from .verificacao import (
-    Resultado,
     formatar_cnpj,
     formatar_cpf,
-    verificar_classificacao,
     verificar_financeiro,
     verificar_identificacao,
-    verificar_produtos,
+    verificar_itens,
 )
+
+AGENTE = "Agent1"
 
 BASE = """Você é um agente especialista em notas fiscais eletrônicas brasileiras (DANFE).
 A nota fiscal em anexo representa um registro de CONTAS A PAGAR.
@@ -48,11 +36,18 @@ Etapa: IDENTIFICAÇÃO da nota.
 - dataEmissao no formato YYYY-MM-DD.
 """
 
-INSTRUCAO_PRODUTOS = BASE + """
-Etapa: PRODUTOS da nota.
-- descricaoProdutos deve conter a descrição de cada item do bloco
-  DADOS DOS PRODUTOS/SERVIÇOS, exatamente como está escrita, na ordem da nota.
-- Um item por linha da tabela; não inclua códigos, NCM, quantidades nem valores.
+INSTRUCAO_ITENS = BASE + """
+Etapa: ITENS da nota (bloco DADOS DOS PRODUTOS/SERVIÇOS).
+- Um item por linha da tabela, na ordem da nota. Se a descrição de um item continuar na
+  linha de baixo, junte as linhas em um só item.
+- descricao: a descrição do produto exatamente como está escrita, sem código, NCM ou CFOP.
+- unidade: a unidade comercial (coluna UN/UNID.), ex.: UN, L, KG, CX, PC.
+- quantidade: a coluna QUANT./QTD.
+- valorUnitario: a coluna V. UNIT./VALOR UNITÁRIO.
+- valorTotal: a coluna V. TOTAL/VALOR TOTAL do item (quantidade × valor unitário),
+  e não o total da nota.
+- Números como decimal com ponto (ex.: 1234.5). Atenção ao formato brasileiro impresso:
+  "1.234,5000" é 1234.5 e "0,850" é 0.85.
 """
 
 INSTRUCAO_FINANCEIRO = BASE + """
@@ -65,73 +60,6 @@ Etapa: FINANCEIRO da nota.
 - Datas de vencimento no formato YYYY-MM-DD.
 - quantidadeParcelas deve ser igual ao tamanho da lista de parcelas.
 """
-
-INSTRUCAO_CLASSIFICACAO = """Você é um agente especialista em classificação de despesas
-de propriedades rurais. Você recebe os dados já extraídos de uma nota fiscal de
-CONTAS A PAGAR e deve classificar a despesa.
-
-tiposDespesa NÃO é um campo extraído do documento: interprete-o a partir das descrições
-dos produtos (e, como apoio, do ramo do fornecedor), escolhendo entre as categorias
-cadastradas:
-
-{categorias}
-
-- Considere a finalidade da compra em uma propriedade rural, não apenas o nome do item.
-- Devolva a categoria que melhor representa a nota como um todo (normalmente uma só).
-  Inclua mais de uma apenas quando a nota misturar itens de categorias claramente distintas.
-
-Criação de categoria (exceção, não regra):
-- Use SEMPRE uma categoria da lista quando alguma representar a despesa, mesmo que de forma
-  aproximada. As categorias são propositalmente amplas.
-- Somente se NENHUMA categoria da lista servir, deixe tiposDespesa vazio e preencha
-  novaCategoria com um nome curto em MAIÚSCULAS, no estilo das existentes, e uma descrição
-  do que entra nela. Em qualquer outro caso, novaCategoria deve ser null.
-
-Exemplos:
-- Compra de óleo diesel -> MANUTENÇÃO E OPERAÇÃO
-- Graxa, rolamentos, buchas e peças de reposição -> MANUTENÇÃO E OPERAÇÃO
-- Compra de material hidráulico -> INFRAESTRUTURA E UTILIDADES
-- Cimento, tijolos, telhas -> INFRAESTRUTURA E UTILIDADES
-- Sementes de soja, adubo, herbicida, calcário -> INSUMOS AGRÍCOLAS
-- Trator, plantadeira ou caminhão novos -> INVESTIMENTOS
-- Frete de grãos -> SERVIÇOS OPERACIONAIS
-"""
-
-
-def instrucao_classificacao() -> str:
-    ativas = categorias.repositorio.ativas()
-    return INSTRUCAO_CLASSIFICACAO.format(
-        categorias="\n".join(
-            f"- {c.nome}: {c.descricao}" if c.descricao else f"- {c.nome}" for c in ativas
-        )
-    )
-
-
-def esquema_classificacao() -> type[BaseModel]:
-    """Esquema da classificacao com as categorias ativas como enumeracao."""
-    nomes = [c.nome for c in categorias.repositorio.ativas()]
-    Opcoes = Enum("CategoriaAtiva", {f"C{i}": nome for i, nome in enumerate(nomes)}, type=str)
-    return create_model(
-        "EsquemaClassificacao",
-        tiposDespesa=(
-            list[Opcoes],
-            Field(description="Categorias da lista que representam a despesa da nota"),
-        ),
-        novaCategoria=(
-            NovaCategoria | None,
-            Field(
-                default=None,
-                description="Somente se NENHUMA categoria da lista servir; caso contrario, null",
-            ),
-        ),
-    )
-
-
-class ClassificacaoVerificada(BaseModel):
-    tiposDespesa: list[str]
-    novaCategoria: NovaCategoria | None = None
-    categoriaInativa: str | None = Field(default=None, exclude=True)
-    observacoes: list[str] = Field(default_factory=list, exclude=True)
 
 
 # ---------------------------------------------------------------------------
@@ -161,8 +89,18 @@ def _normalizar_identificacao(dados: EsquemaIdentificacao) -> EsquemaIdentificac
     return dados
 
 
-def _normalizar_produtos(dados: EsquemaProdutos) -> EsquemaProdutos:
-    dados.descricaoProdutos = [d.strip() for d in dados.descricaoProdutos if d and d.strip()]
+def _normalizar_itens(dados: EsquemaItens) -> EsquemaItens:
+    itens = []
+    for item in dados.itens:
+        item.descricao = " ".join((item.descricao or "").split())
+        if not item.descricao:
+            continue
+        item.unidade = (item.unidade or "").strip().upper() or None
+        # Sem o total impresso, ele e o produto da quantidade pelo valor unitario.
+        if item.valorTotal is None and item.quantidade is not None and item.valorUnitario is not None:
+            item.valorTotal = round(item.quantidade * item.valorUnitario, 2)
+        itens.append(item)
+    dados.itens = itens
     return dados
 
 
@@ -175,70 +113,20 @@ def _normalizar_financeiro(dados: EsquemaFinanceiro) -> EsquemaFinanceiro:
     return dados
 
 
-def _normalizar_classificacao(dados: Any) -> ClassificacaoVerificada:
-    """Converte a resposta do Gemini e resolve a categoria nova, se ele propos uma."""
-    tipos = [t.value if isinstance(t, Enum) else str(t) for t in dados.tiposDespesa]
-    resultado = ClassificacaoVerificada(tiposDespesa=list(dict.fromkeys(tipos)))
-    proposta = dados.novaCategoria
-    if proposta is None or not proposta.nome.strip():
-        return resultado
-
-    nome = categorias.formatar_nome(proposta.nome)
-    if resultado.tiposDespesa:
-        resultado.observacoes.append(
-            f"O agent sugeriu a categoria “{nome}”, mas a nota já se enquadra em categorias "
-            "existentes; nada foi criado."
-        )
-        return resultado
-
-    existente = categorias.repositorio.buscar(nome)
-    if existente is None:
-        resultado.novaCategoria = NovaCategoria(nome=nome, descricao=proposta.descricao.strip())
-        resultado.tiposDespesa.append(nome)
-    elif existente.ativa:
-        resultado.observacoes.append(
-            f"A categoria sugerida “{nome}” já existe como “{existente.nome}”; foi usada a existente."
-        )
-        resultado.tiposDespesa.append(existente.nome)
-    else:
-        resultado.categoriaInativa = existente.nome
-    return resultado
+def _verificar_financeiro(dados: EsquemaFinanceiro, contexto) -> tuple[list[str], list[str]]:
+    itens = EsquemaItens.model_validate({"itens": contexto.get("itens", [])}).itens
+    return verificar_financeiro(dados, contexto.get("dataEmissao"), itens)
 
 
 # ---------------------------------------------------------------------------
 # Definicao das etapas
 # ---------------------------------------------------------------------------
 
-Contexto = dict[str, Any]
-
-
-@dataclass(frozen=True)
-class Etapa:
-    id: str
-    titulo: str
-    esquema: Callable[[], type[BaseModel]]
-    instrucao: Callable[[], str]
-    usa_pdf: bool
-    pedido: Callable[[Contexto], str]
-    verificar: Callable[[Any, Contexto], Resultado]
-    normalizar: Callable[[Any], Any] = field(default=lambda dados: dados)
-    # Motivo para interromper a extracao sem nova tentativa (ex.: nao e uma nota fiscal).
-    validar_documento: Callable[[Any], str | None] | None = None
-    pensamento: types.ThinkingLevel = types.ThinkingLevel.LOW
-
-
-def _pedido_classificacao(contexto: Contexto) -> str:
-    dados = {
-        "fornecedor": contexto["fornecedor"]["razaoSocial"],
-        "descricaoProdutos": contexto["descricaoProdutos"],
-    }
-    return "Classifique a despesa desta nota:\n" + json.dumps(dados, ensure_ascii=False, indent=2)
-
-
 ETAPAS: tuple[Etapa, ...] = (
     Etapa(
         id="identificacao",
         titulo="Identificação (fornecedor, faturado, número e emissão)",
+        agente=AGENTE,
         esquema=lambda: EsquemaIdentificacaoGemini,
         instrucao=lambda: INSTRUCAO_IDENTIFICACAO,
         usa_pdf=True,
@@ -248,36 +136,28 @@ ETAPAS: tuple[Etapa, ...] = (
         validar_documento=_validar_documento,
     ),
     Etapa(
-        id="produtos",
-        titulo="Produtos",
-        esquema=lambda: EsquemaProdutos,
-        instrucao=lambda: INSTRUCAO_PRODUTOS,
+        id="itens",
+        titulo="Itens (descrição, quantidade, valor unitário e total)",
+        agente=AGENTE,
+        esquema=lambda: EsquemaItens,
+        instrucao=lambda: INSTRUCAO_ITENS,
         usa_pdf=True,
-        pedido=lambda _: "Extraia a descrição dos produtos desta nota fiscal.",
-        verificar=lambda dados, _: verificar_produtos(dados),
-        normalizar=_normalizar_produtos,
+        pedido=lambda _: "Extraia os itens desta nota fiscal, com quantidade e valores.",
+        verificar=lambda dados, _: verificar_itens(dados),
+        normalizar=_normalizar_itens,
     ),
     Etapa(
         id="financeiro",
         titulo="Financeiro (parcelas e valor total)",
+        agente=AGENTE,
         esquema=lambda: EsquemaFinanceiro,
         instrucao=lambda: INSTRUCAO_FINANCEIRO,
         usa_pdf=True,
         pedido=lambda _: "Extraia o valor total e as parcelas desta nota fiscal.",
-        verificar=lambda dados, contexto: verificar_financeiro(dados, contexto["dataEmissao"]),
+        verificar=_verificar_financeiro,
         normalizar=_normalizar_financeiro,
-    ),
-    Etapa(
-        id="classificacao",
-        titulo="Classificação da despesa",
-        esquema=esquema_classificacao,
-        instrucao=instrucao_classificacao,
-        usa_pdf=False,
-        pedido=_pedido_classificacao,
-        verificar=lambda dados, _: verificar_classificacao(dados),
-        normalizar=_normalizar_classificacao,
     ),
 )
 
-ID_CONSOLIDACAO = "consolidacao"
-TITULO_CONSOLIDACAO = "Consolidação (verificação cruzada da nota completa)"
+ID_CONSOLIDACAO = "consolidacao_extracao"
+TITULO_CONSOLIDACAO = "Consolidação da extração (verificação cruzada)"

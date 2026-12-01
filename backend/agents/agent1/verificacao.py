@@ -1,4 +1,4 @@
-"""Verificacao das etapas do Agent1.
+"""Verificacao das etapas do Agent1 (extracao).
 
 Cada verificador devolve (problemas, avisos): problemas reprovam a etapa,
 avisos so ficam registrados no relatorio.
@@ -7,17 +7,20 @@ avisos so ficam registrados no relatorio.
 import re
 from datetime import date
 
-from categorias import TAMANHO_NOME
 from models import (
     EsquemaFinanceiro,
     EsquemaIdentificacao,
-    EsquemaProdutos,
-    NotaFiscalExtraida,
+    EsquemaItens,
+    ItemNota,
+    NotaExtraida,
 )
 
-Resultado = tuple[list[str], list[str]]
+from ..etapa import Resultado
 
 TOLERANCIA_VALOR = 0.01
+# O valor unitario impresso costuma vir arredondado; cada unidade pode carregar
+# ate meio centavo de diferenca em quantidade x valor unitario.
+TOLERANCIA_POR_UNIDADE = 0.005
 RE_CNPJ = re.compile(r"^\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}$")
 RE_CPF = re.compile(r"^\d{3}\.\d{3}\.\d{3}-\d{2}$")
 
@@ -71,6 +74,14 @@ def _data(valor: str | None) -> date | None:
         return None
 
 
+def soma_itens(itens: list[ItemNota]) -> float | None:
+    """Soma dos totais dos itens (None se algum item ficou sem total)."""
+    totais = [i.valorTotal for i in itens]
+    if not totais or None in totais:
+        return None
+    return round(sum(totais), 2)  # type: ignore[arg-type]
+
+
 # ---------------------------------------------------------------------------
 # Verificadores por etapa
 # ---------------------------------------------------------------------------
@@ -116,13 +127,49 @@ def verificar_identificacao(dados: EsquemaIdentificacao) -> Resultado:
     return problemas, avisos
 
 
-def verificar_produtos(dados: EsquemaProdutos) -> Resultado:
-    if not dados.descricaoProdutos:
-        return ["Nenhum produto/serviço foi extraído da nota."], []
-    return [], []
+def verificar_itens(dados: EsquemaItens) -> Resultado:
+    problemas: list[str] = []
+    avisos: list[str] = []
+    if not dados.itens:
+        return ["Nenhum item (produto/serviço) foi extraído da nota."], []
+
+    for numero, item in enumerate(dados.itens, start=1):
+        rotulo = f"Item {numero} ({item.descricao or 'sem descrição'})"
+        if not item.descricao:
+            problemas.append(f"Item {numero} sem descrição.")
+
+        if item.quantidade is None:
+            problemas.append(f"{rotulo} sem quantidade.")
+        elif item.quantidade <= 0:
+            problemas.append(f"{rotulo} com quantidade não positiva: {item.quantidade}")
+
+        if item.valorUnitario is None:
+            problemas.append(f"{rotulo} sem valor unitário.")
+        elif item.valorUnitario < 0:
+            problemas.append(f"{rotulo} com valor unitário negativo: {item.valorUnitario}")
+        elif item.valorUnitario == 0:
+            avisos.append(f"{rotulo} com valor unitário zero (bonificação?).")
+
+        if item.valorTotal is None:
+            problemas.append(f"{rotulo} sem valor total.")
+        elif item.valorTotal < 0:
+            problemas.append(f"{rotulo} com valor total negativo: {item.valorTotal}")
+        elif item.quantidade and item.quantidade > 0 and item.valorUnitario is not None:
+            calculado = round(item.quantidade * item.valorUnitario, 2)
+            tolerancia = TOLERANCIA_VALOR + item.quantidade * TOLERANCIA_POR_UNIDADE
+            if abs(calculado - item.valorTotal) > tolerancia:
+                problemas.append(
+                    f"{rotulo}: quantidade × valor unitário ({item.quantidade:g} × "
+                    f"{item.valorUnitario:g} = {calculado:.2f}) não bate com o valor total "
+                    f"do item ({item.valorTotal:.2f})."
+                )
+
+    return problemas, avisos
 
 
-def verificar_financeiro(dados: EsquemaFinanceiro, data_emissao: str | None) -> Resultado:
+def verificar_financeiro(
+    dados: EsquemaFinanceiro, data_emissao: str | None, itens: list[ItemNota] | None = None
+) -> Resultado:
     problemas: list[str] = []
     avisos: list[str] = []
 
@@ -160,53 +207,27 @@ def verificar_financeiro(dados: EsquemaFinanceiro, data_emissao: str | None) -> 
                 f"({dados.valorTotal:.2f})."
             )
 
-    return problemas, avisos
-
-
-def verificar_classificacao(dados) -> Resultado:
-    problemas: list[str] = []
-    avisos: list[str] = list(getattr(dados, "observacoes", []))
-    inativa = getattr(dados, "categoriaInativa", None)
-    nova = getattr(dados, "novaCategoria", None)
-
-    if inativa:
-        problemas.append(
-            f"A categoria “{inativa}” foi inativada pelo administrador e não pode ser "
-            "recriada; use uma das categorias da lista."
-        )
-    elif not dados.tiposDespesa:
-        problemas.append("Nenhuma categoria de despesa foi atribuída.")
-
-    if nova:
-        minimo, maximo = TAMANHO_NOME
-        if not minimo <= len(nova.nome) <= maximo:
-            problemas.append(
-                f"O nome da nova categoria deve ter de {minimo} a {maximo} caracteres: “{nova.nome}”."
+    # So aviso: frete, IPI, ICMS-ST, seguro e descontos entram no total da nota.
+    if dados.valorTotal and itens and (soma := soma_itens(itens)) is not None:
+        if abs(soma - dados.valorTotal) > TOLERANCIA_VALOR:
+            avisos.append(
+                f"A soma dos itens ({soma:.2f}) difere do valor total da nota "
+                f"({dados.valorTotal:.2f}): diferença de {dados.valorTotal - soma:+.2f} "
+                "(frete, impostos ou descontos)."
             )
-        elif not nova.descricao:
-            problemas.append(f"A nova categoria “{nova.nome}” precisa de uma descrição.")
-        else:
-            avisos.append(f"Categoria nova proposta pelo agent: {nova.nome} — {nova.descricao}")
 
-    if len(dados.tiposDespesa) > 2:
-        avisos.append(f"Nota classificada em {len(dados.tiposDespesa)} categorias; revise.")
     return problemas, avisos
 
 
-def verificar_consolidacao(nota: NotaFiscalExtraida, categorias_validas: set[str]) -> Resultado:
-    """Repete todas as verificacoes sobre a nota ja montada."""
+def verificar_extracao(nota: NotaExtraida) -> Resultado:
+    """Repete as verificacoes do Agent1 sobre a nota ja montada (sem a classificacao)."""
     problemas: list[str] = []
     for encontrados, _avisos in (
         verificar_identificacao(nota),
-        verificar_produtos(nota),
-        verificar_financeiro(nota, nota.dataEmissao),
-        verificar_classificacao(nota),
+        verificar_itens(nota),
+        verificar_financeiro(nota, nota.dataEmissao, nota.itens),
     ):
         problemas += encontrados
-
-    for tipo in nota.tiposDespesa:
-        if tipo not in categorias_validas:
-            problemas.append(f"Categoria desconhecida ou inativa na nota: “{tipo}”.")
 
     if nota.quantidadeParcelas != len(nota.parcelas):
         problemas.append(
@@ -215,7 +236,4 @@ def verificar_consolidacao(nota: NotaFiscalExtraida, categorias_validas: set[str
         )
     if [p.numero for p in nota.parcelas] != list(range(1, len(nota.parcelas) + 1)):
         problemas.append("Parcelas fora da sequência 1, 2, 3…")
-
-    NotaFiscalExtraida.model_validate(nota.model_dump(mode="json"))
-
     return problemas, []
