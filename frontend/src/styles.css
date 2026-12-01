@@ -358,15 +358,14 @@ h1 {
   line-height: 1.65;
 }
 
-.rag-modos,
-.rag-sugestoes {
+.rag-modos {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+  margin: 12px 0;
 }
 
-.rag-modo,
-.rag-sugestao {
+.rag-modo {
   padding: 7px 12px;
   border: 1px solid var(--borda);
   border-radius: 999px;
@@ -382,24 +381,31 @@ h1 {
   color: var(--acento);
 }
 
-.rag-modo:disabled,
-.rag-sugestao:disabled {
+.rag-modo:disabled {
   opacity: 0.55;
   cursor: not-allowed;
 }
 
-.rag-modo:focus-visible,
-.rag-sugestao:focus-visible {
+.rag-modo:focus-visible {
   outline: 2px solid var(--acento);
   outline-offset: 2px;
 }
 
-.rag-sugestoes {
-  margin: -4px 0 16px;
+.rag-consultar {
+  display: block;
+  width: 100%;
+  margin-top: 12px;
+  letter-spacing: 0.04em;
 }
 
-.rag-sugestao {
-  font-size: 0.85rem;
+.rag-conversa {
+  display: grid;
+  gap: 12px;
+}
+
+.rag-pergunta {
+  margin: 4px 0 0;
+  font-weight: 600;
 }
 
 .resultados-rag {
@@ -409,18 +415,68 @@ h1 {
   gap: 16px;
 }
 
-.painel-rag-resultado h2 {
-  margin-bottom: 12px;
+.rag-cartao {
+  padding: 18px 20px;
+  border: 1px solid var(--borda);
+  border-radius: 14px;
+  background: var(--superficie);
+  box-shadow: var(--sombra);
 }
 
-.rag-total {
-  margin: 12px 0;
+.rag-cartao h2 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 12px;
+  font-size: 1.05rem;
+}
+
+.rag-selo {
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+
+.rag-selo-simples {
+  background: var(--alerta-fundo);
+  color: var(--alerta);
+}
+
+.rag-selo-embeddings {
+  background: var(--secundaria-suave);
+  color: var(--secundaria);
+}
+
+.rag-resposta p {
+  margin: 0 0 8px;
+  line-height: 1.6;
+}
+
+.rag-resposta ul {
+  margin: 0 0 8px;
+  padding-left: 20px;
+  line-height: 1.6;
+}
+
+.rag-citacao {
+  color: var(--acento);
+  font-size: 0.85em;
+}
+
+.rag-rodape {
+  margin: 14px 0 10px;
+  color: var(--texto-suave);
+  font-size: 0.8rem;
   font-variant-numeric: tabular-nums;
 }
 
 .rag-contexto summary {
   color: var(--acento);
   cursor: pointer;
+  font-size: 0.9rem;
   font-weight: 500;
 }
 
@@ -428,10 +484,20 @@ h1 {
   margin-bottom: 10px;
 }
 
-.resposta-rag {
-  margin: 0;
-  line-height: 1.65;
-  white-space: pre-wrap;
+.rag-interpretacao {
+  margin: 0 0 12px;
+  color: var(--texto-suave);
+  font-size: 0.9rem;
+}
+
+.rag-usado {
+  margin-left: 8px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--sucesso-fundo);
+  color: var(--sucesso);
+  font-size: 0.7rem;
+  font-weight: 600;
 }
 
 .fontes-rag {
