@@ -10,6 +10,9 @@ de uma etapa de entendimento da pergunta:
    junto com nota, fornecedor e categoria. Duas estrategias:
    - simples: palavras-chave na descricao do item (e categoria como escopo);
    - embeddings: similaridade de cosseno entre a pergunta e o vetor de cada item.
+     Para nao estourar a cota: um vetor por texto distinto (itens iguais compartilham),
+     indexacao limitada por consulta, cache do vetor da pergunta e, se a cota acabar,
+     a consulta segue com o que ja esta indexado (ou cai para a busca simples).
 2. Augmentation: os documentos recuperados entram no prompt, junto com a pergunta.
 3. Generation: o Gemini redige a resposta citando [item:ID, movimento:ID]. Os numeros
    somados (total e quantidade) NAO sao calculados pelo modelo: ele escreve {TOTAL} e
@@ -22,11 +25,14 @@ import math
 import re
 import time
 import unicodedata
+from collections import OrderedDict
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from decimal import Decimal
 from threading import RLock
 
+import httpx
+from google.genai import errors as genai_errors
 from google.genai import types
 from pydantic import BaseModel, Field
 from sqlalchemy import JSON, ForeignKey, String, select
@@ -52,9 +58,21 @@ DIMENSOES_EMBEDDING = 768  # o padrao (3072) pesaria muito no JSON guardado no b
 ID_MODELO_EMBEDDING = f"{MODELO_EMBEDDING}:{DIMENSOES_EMBEDDING}"
 TAMANHO_LOTE_NOTAS = 20  # notas lidas do banco por vez (limita a memoria, nao a busca)
 TAMANHO_LOTE_EMBEDDING = 50  # textos por chamada de embeddings
-LIMITE_CONTEXTO = 60  # documentos que vao para o prompt
+LIMITE_CONTEXTO = 60  # documentos que vao para o prompt (busca simples)
 LIMIAR_SIMILARIDADE = 0.35
 BONUS_CATEGORIA = 0.05  # somado a similaridade quando o item e da categoria identificada
+
+# Economia de cota na busca semantica:
+# - textos novos indexados por consulta. No plano gratuito o gemini-embedding-001 aceita
+#   ~100 textos por minuto; acima disso a indexacao continua nas proximas consultas.
+LIMITE_INDEXACAO_POR_CONSULTA = 80
+# - os embeddings do Gemini dao similaridade alta ate entre textos pouco relacionados, entao
+#   o limiar absoluto deixa passar quase tudo. Ficam so os proximos do melhor resultado,
+#   e menos documentos vao para o prompt.
+JANELA_RELEVANCIA = 0.12
+LIMITE_CONTEXTO_EMBEDDINGS = 30
+# - perguntas repetidas reaproveitam o vetor (em memoria, ate reiniciar o servidor).
+CACHE_PERGUNTAS = 256
 
 
 class VetorDocumento(Base):
@@ -143,6 +161,30 @@ class _Recuperacao:
     recuperados: list[_Recuperado]  # ja limitado a LIMITE_CONTEXTO
     total_recuperado: int  # antes do limite
     total_base: int
+    avisos: list[str] = field(default_factory=list)  # vao ao fim da resposta
+
+
+@dataclass
+class _Indexacao:
+    """Orcamento de embeddings de uma consulta e o que ficou sem vetor."""
+
+    restante: int = LIMITE_INDEXACAO_POR_CONSULTA
+    interrompida: str | None = None  # motivo, se a API recusou no meio
+    sem_vetor: int = 0
+    gerados: int = 0
+    # Vetores ja conhecidos nesta consulta, pelo hash do texto (itens repetidos).
+    por_hash: dict[str, list[float]] = field(default_factory=dict)
+
+
+class _EmbeddingIndisponivel(Exception):
+    """Cota esgotada ou Gemini fora do ar na chamada de embeddings."""
+
+
+def _falha_temporaria(erro: Exception) -> bool:
+    """Erros em que vale degradar (seguir sem o embedding) em vez de falhar a consulta."""
+    if isinstance(erro, genai_errors.ServerError) or isinstance(erro, httpx.TimeoutException):
+        return True
+    return isinstance(erro, genai_errors.APIError) and erro.code == 429
 
 
 def _formatar_reais(valor: Decimal | float) -> str:
@@ -167,6 +209,7 @@ class Agent3:
     def __init__(self, gemini: ClienteGemini):
         self.gemini = gemini
         self._lock = RLock()
+        self._vetores_perguntas: OrderedDict[str, list[float]] = OrderedDict()
 
     # ------------------------------------------------------------------
     # Texto e tokens
@@ -217,10 +260,11 @@ class Agent3:
                 f"Nota sem itens detalhados: {descricao} | "
                 f"Valor total da nota: {_formatar_reais(conta.valorTotal)}\n{cabecalho}"
             )
+            # Sem o fornecedor: a pergunta que cita um e filtrada por ele (_filtrar_fornecedor),
+            # e assim o mesmo produto de fornecedores diferentes gera um vetor so.
             texto_embedding = (
                 f"Nota sem itens detalhados: {descricao}\n"
-                f"Categoria da despesa: {', '.join(categorias) or 'não informada'}\n"
-                f"Fornecedor: {fornecedor}"
+                f"Categoria da despesa: {', '.join(categorias) or 'não informada'}"
             )
             return [
                 _Documento(
@@ -252,8 +296,7 @@ class Agent3:
             texto_embedding = (
                 f"Item: {item.descricao}\n"
                 f"Unidade: {unidade}\n"
-                f"Categoria da despesa: {', '.join(categorias) or 'não informada'}\n"
-                f"Fornecedor: {fornecedor}"
+                f"Categoria da despesa: {', '.join(categorias) or 'não informada'}"
             )
             documentos.append(
                 _Documento(
@@ -421,35 +464,94 @@ class Agent3:
             achados = procurar(todos)  # a categoria pode ter sido mal escolhida: amplia
         return self._limitar(achados, total_base)
 
+    def _vetor_pergunta(self, pergunta: str) -> list[float]:
+        """Vetor da pergunta; perguntas repetidas nao gastam cota de novo."""
+        chave = " ".join(pergunta.lower().split())
+        with self._lock:
+            if (vetor := self._vetores_perguntas.get(chave)) is not None:
+                self._vetores_perguntas.move_to_end(chave)
+                return vetor
+        try:
+            vetor = self.gemini.embeddings(
+                MODELO_EMBEDDING, [pergunta], "RETRIEVAL_QUERY", DIMENSOES_EMBEDDING
+            )[0]
+        except Exception as erro:
+            if _falha_temporaria(erro):
+                raise _EmbeddingIndisponivel(str(erro)) from erro
+            raise
+        with self._lock:
+            self._vetores_perguntas[chave] = vetor
+            while len(self._vetores_perguntas) > CACHE_PERGUNTAS:
+                self._vetores_perguntas.popitem(last=False)
+        return vetor
+
     def _recuperar_embeddings(self, sessao: Session, pergunta: str, e: _Entendimento) -> _Recuperacao:
-        vetor_pergunta = self.gemini.embeddings(
-            MODELO_EMBEDDING, [pergunta], "RETRIEVAL_QUERY", DIMENSOES_EMBEDDING
-        )[0]
+        vetor_pergunta = self._vetor_pergunta(pergunta)
         categorias = {chave_categoria(c) for c in e.categorias}
         fornecedor_tokens = self._tokens(e.fornecedor) if e.fornecedor else []
 
         achados: list[_Recuperado] = []
         total_base = 0
+        com_vetor = 0
+        indexacao = _Indexacao()
         for lote in self._iterar_documentos(sessao):
             total_base += len(lote)
-            vetores = self._vetores_do_lote(sessao, lote)
+            vetores = self._vetores_do_lote(sessao, lote, indexacao)
+            com_vetor += len(vetores)
             for d in self._filtrar_fornecedor(lote, fornecedor_tokens):
+                vetor = vetores.get(d.chave)
+                if vetor is None:  # ainda nao indexado (orcamento ou cota da consulta)
+                    continue
                 bonus = BONUS_CATEGORIA if d.categorias_chave & categorias else 0.0
-                pontuacao = self._cosseno(vetor_pergunta, vetores[d.chave]) + bonus
+                pontuacao = self._cosseno(vetor_pergunta, vetor) + bonus
                 if pontuacao >= LIMIAR_SIMILARIDADE:
                     achados.append(_Recuperado(d, min(pontuacao, 1.0)))
-        return self._limitar(achados, total_base)
+
+        if com_vetor == 0 and indexacao.interrompida:
+            # A cota acabou antes de indexar qualquer item: nao ha onde buscar por significado.
+            raise _EmbeddingIndisponivel(indexacao.interrompida)
+
+        rec = self._limitar(achados, total_base, LIMITE_CONTEXTO_EMBEDDINGS, JANELA_RELEVANCIA)
+        if indexacao.gerados:
+            logger.info("RAG: %d embeddings novos gerados nesta consulta.", indexacao.gerados)
+        if indexacao.sem_vetor:
+            motivo = (
+                "a cota de embeddings do Gemini acabou durante a indexação"
+                if indexacao.interrompida
+                else "a indexação é feita aos poucos para não estourar a cota"
+            )
+            rec.avisos.append(
+                f"{indexacao.sem_vetor} item(ns) ainda não indexado(s) ficaram fora desta busca "
+                f"semântica ({motivo}); eles entram nas próximas consultas."
+            )
+        return rec
 
     @staticmethod
-    def _limitar(achados: list[_Recuperado], total_base: int) -> _Recuperacao:
+    def _limitar(
+        achados: list[_Recuperado],
+        total_base: int,
+        limite: int = LIMITE_CONTEXTO,
+        janela: float | None = None,
+    ) -> _Recuperacao:
         achados.sort(
             key=lambda r: (r.relevancia, r.documento.conta.dataEmissao, r.documento.conta.idMovimentoContas),
             reverse=True,
         )
-        return _Recuperacao(achados[:LIMITE_CONTEXTO], len(achados), total_base)
+        if janela is not None and achados:
+            melhor = achados[0].relevancia
+            achados = [r for r in achados if r.relevancia >= melhor - janela]
+        return _Recuperacao(achados[:limite], len(achados), total_base)
 
-    def _vetores_do_lote(self, sessao: Session, lote: list[_Documento]) -> dict[str, list[float]]:
-        """Vetores do lote: usa os guardados no banco e gera so os que faltam ou mudaram."""
+    def _vetores_do_lote(
+        self, sessao: Session, lote: list[_Documento], indexacao: _Indexacao
+    ) -> dict[str, list[float]]:
+        """Vetores do lote: usa os guardados no banco e gera so os que faltam ou mudaram.
+
+        Economia de cota: textos iguais (o mesmo produto em varias notas) usam um vetor so,
+        reaproveitado do banco pelo hash; cada consulta gera no maximo
+        LIMITE_INDEXACAO_POR_CONSULTA textos novos; e se a API recusar (cota/indisponivel),
+        a consulta segue com o que ja esta indexado. Documento sem vetor fica de fora.
+        """
         with self._lock:
             existentes = {
                 r.chaveDocumento: r
@@ -465,27 +567,68 @@ class Agent3:
                 r = existentes.get(d.chave)
                 if r and r.hashConteudo == d.hash_texto and r.modeloEmbedding == ID_MODELO_EMBEDDING:
                     vetores[d.chave] = r.vetor
+                    indexacao.por_hash.setdefault(d.hash_texto, r.vetor)
                 else:
                     pendentes.append(d)
+            if not pendentes:
+                return vetores
 
-            for i in range(0, len(pendentes), TAMANHO_LOTE_EMBEDDING):
-                parte = pendentes[i : i + TAMANHO_LOTE_EMBEDDING]
-                novos = self.gemini.embeddings(
-                    MODELO_EMBEDDING,
-                    [d.texto_embedding for d in parte],
-                    "RETRIEVAL_DOCUMENT",
-                    DIMENSOES_EMBEDDING,
-                )
-                for d, vetor in zip(parte, novos, strict=True):
-                    r = existentes.get(d.chave)
-                    if r is None:
-                        r = VetorDocumento(chaveDocumento=d.chave, vetor=vetor)
-                        sessao.add(r)
-                    r.hashConteudo = d.hash_texto
-                    r.modeloEmbedding = ID_MODELO_EMBEDDING
-                    r.vetor = vetor
-                    vetores[d.chave] = vetor
-            if pendentes:
+            # O mesmo texto ja indexado para outro documento (no banco ou nesta consulta).
+            faltam = {d.hash_texto for d in pendentes} - indexacao.por_hash.keys()
+            if faltam:
+                for r in sessao.scalars(
+                    select(VetorDocumento).where(
+                        VetorDocumento.hashConteudo.in_(faltam),
+                        VetorDocumento.modeloEmbedding == ID_MODELO_EMBEDDING,
+                    )
+                ):
+                    indexacao.por_hash.setdefault(r.hashConteudo, r.vetor)
+
+            # So os textos unicos que ninguem tem ainda vao para a API, dentro do orcamento.
+            novos: dict[str, str] = {}
+            for d in pendentes:
+                if d.hash_texto not in indexacao.por_hash:
+                    novos.setdefault(d.hash_texto, d.texto_embedding)
+            hashes = list(novos)
+            if indexacao.interrompida:
+                hashes = []
+            elif len(hashes) > indexacao.restante:
+                hashes = hashes[: indexacao.restante]
+            for i in range(0, len(hashes), TAMANHO_LOTE_EMBEDDING):
+                parte = hashes[i : i + TAMANHO_LOTE_EMBEDDING]
+                try:
+                    gerados = self.gemini.embeddings(
+                        MODELO_EMBEDDING,
+                        [novos[h] for h in parte],
+                        "RETRIEVAL_DOCUMENT",
+                        DIMENSOES_EMBEDDING,
+                    )
+                except Exception as erro:
+                    if not _falha_temporaria(erro):
+                        raise
+                    logger.warning("RAG: indexação interrompida (%s); segue com o já indexado.", erro)
+                    indexacao.interrompida = str(erro)
+                    break
+                indexacao.restante -= len(parte)
+                indexacao.gerados += len(parte)
+                indexacao.por_hash.update(zip(parte, gerados, strict=True))
+
+            alterou = False
+            for d in pendentes:
+                vetor = indexacao.por_hash.get(d.hash_texto)
+                if vetor is None:
+                    indexacao.sem_vetor += 1
+                    continue
+                r = existentes.get(d.chave)
+                if r is None:
+                    r = VetorDocumento(chaveDocumento=d.chave, vetor=vetor)
+                    sessao.add(r)
+                r.hashConteudo = d.hash_texto
+                r.modeloEmbedding = ID_MODELO_EMBEDDING
+                r.vetor = vetor
+                vetores[d.chave] = vetor
+                alterou = True
+            if alterou:
                 sessao.commit()
             return vetores
 
@@ -585,7 +728,16 @@ class Agent3:
         if estrategia == "simples":
             rec = self._recuperar_simples(sessao, e)
         else:
-            rec = self._recuperar_embeddings(sessao, pergunta, e)
+            try:
+                rec = self._recuperar_embeddings(sessao, pergunta, e)
+            except _EmbeddingIndisponivel:
+                # Sem o vetor da pergunta nao ha busca semantica: responde pela simples.
+                logger.warning("RAG: embeddings indisponíveis; usando a busca simples.")
+                rec = self._recuperar_simples(sessao, e)
+                rec.avisos.append(
+                    "A cota de embeddings do Gemini está esgotada no momento: esta resposta "
+                    "usou a busca simples (palavras-chave)."
+                )
 
         if rec.recuperados:
             texto, considerados, modelo, entrada, saida, _ = self._gerar(estrategia, pergunta, e, rec)
@@ -596,6 +748,8 @@ class Agent3:
                 + (f" (busca por: {termos})." if termos and estrategia == "simples" else ".")
             )
             considerados, modelo, entrada, saida = [], None, 0, 0
+        if rec.avisos:
+            texto += "\n\n" + "\n".join(f"Obs.: {aviso}" for aviso in rec.avisos)
 
         usados = {d.chave for d in considerados}
         fontes = [

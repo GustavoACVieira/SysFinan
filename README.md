@@ -264,8 +264,8 @@ O fluxo segue as etapas da aula (Retrieval → Augmentation → Generation), com
 | # | Etapa | O que acontece |
 |---|-------|----------------|
 | 0 | Entendimento | O Gemini lê a pergunta e responde a que **categoria existente** ela se encaixa e quais palavras procurar. "Quanto gastei em parafuso?" → `MANUTENÇÃO E OPERAÇÃO` + `parafuso`, sem precisar de uma categoria "parafuso". Os nomes devolvidos são validados contra as categorias de despesa ativas. |
-| 1 | Retrieval | **Simples:** palavras-chave na descrição dos itens, dentro das notas da categoria (se nada casar, amplia para todas as notas). **Embeddings:** similaridade de cosseno entre a pergunta e o vetor de cada item (`gemini-embedding-001`, 768 dimensões), com um bônus pequeno para itens da categoria identificada; só entram itens com pontuação mínima de 0,35. |
-| 2 | Augmentation | Os documentos recuperados (até 60, os de maior relevância) entram no prompt junto com a pergunta. |
+| 1 | Retrieval | **Simples:** palavras-chave na descrição dos itens, dentro das notas da categoria (se nada casar, amplia para todas as notas). **Embeddings:** similaridade de cosseno entre a pergunta e o vetor de cada item (`gemini-embedding-001`, 768 dimensões), com um bônus pequeno para itens da categoria identificada; entram os itens com pontuação mínima de 0,35 **e** a até 0,12 do melhor resultado. |
+| 2 | Augmentation | Os documentos recuperados (os de maior relevância: até 60 na busca simples e 30 na semântica) entram no prompt junto com a pergunta. |
 | 3 | Generation | O Gemini redige a resposta citando `[item:ID, movimento:ID]` e informa quais documentos usou. |
 
 Os dois modos percorrem **todo** o histórico de contas a pagar ativas (em lotes de 20 notas; o
@@ -275,11 +275,11 @@ estratégias com a mesma interpretação.
 **Números verificados:** o modelo não soma nada. Onde há um total ou uma quantidade, ele escreve
 `{TOTAL}` / `{QUANTIDADE}` e o back-end substitui pela soma dos documentos que ele declarou usar
 (`itensConsiderados`). Assim, "parafuso" não soma porcas só porque vieram junto na busca. Se mais
-de 60 documentos forem recuperados, a resposta avisa que considerou os 60 de maior relevância.
+documentos forem recuperados que o limite do prompt, a resposta avisa quantos considerou.
 
 **Embeddings guardados:** ficam na tabela `RAG_VETORES_DOCUMENTOS` (JSON, uma linha por item,
-chave `item:<id>` ou `nota:<id>`), com o hash do texto e o modelo. A primeira busca semântica
-indexa o que ainda não tem vetor; itens alterados são reindexados. A comparação por cosseno é
+chave `item:<id>` ou `nota:<id>`), com o hash do texto e o modelo. A busca semântica indexa o
+que ainda não tem vetor; itens alterados são reindexados. A comparação por cosseno é
 feita na API, sem extensão vetorial, então funciona em MySQL e PostgreSQL. A tabela antiga
 `RAG_VETORES_NOTAS` não é mais usada e pode ser apagada.
 
@@ -289,6 +289,20 @@ categoria e os termos identificados e cada documento, com a marca dos que foram 
 
 > **Cota:** cada consulta faz 2 chamadas de geração (entendimento + resposta); "Comparar os dois"
 > faz 3. Os embeddings usam a mesma chave, em cota própria.
+
+**Economia de cota nos embeddings** (o plano gratuito do `gemini-embedding-001` aceita cerca de
+100 textos por minuto):
+
+- **Um vetor por texto distinto.** O texto do embedding é descrição + unidade + categoria (o
+  fornecedor fica de fora: a pergunta que cita um é filtrada por ele). O mesmo produto em várias
+  notas reaproveita o vetor pelo hash — nas 150 notas falsas, 345 itens viram 83 embeddings.
+- **Indexação aos poucos.** Cada consulta gera no máximo 80 embeddings novos; o que faltar entra
+  nas consultas seguintes, e a resposta avisa quantos itens ficaram de fora.
+- **Sem erro quando a cota acaba.** Se a API recusar no meio da indexação, a busca usa o que já
+  está indexado; se não houver nada indexado ou o vetor da pergunta não puder ser gerado, a
+  resposta sai pela busca simples, com um aviso.
+- **Perguntas repetidas** reaproveitam o vetor da pergunta (em memória, até reiniciar a API).
+- Ao mudar o texto do embedding (como nesta versão), os vetores antigos são refeitos aos poucos.
 
 ---
 
