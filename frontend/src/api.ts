@@ -6,10 +6,13 @@ import type {
   Conta,
   ContaEntrada,
   Lancamento,
+  ModoRAG,
   NotaFiscalExtraida,
+  Pagina,
   Pessoa,
   PessoaEntrada,
   ResultadoExtracao,
+  RespostaRAG,
   StatusChaveApi,
 } from './types'
 
@@ -150,6 +153,15 @@ export async function extrairDados(arquivo: File): Promise<ResultadoExtracao> {
   return (await resposta.json()) as ResultadoExtracao
 }
 
+/** Consulta as contas a pagar por palavras-chave, embeddings ou ambos. */
+export async function consultarRAG(pergunta: string, modo: ModoRAG): Promise<RespostaRAG> {
+  return pedirJson(
+    '/rag/consultar',
+    comCorpo('POST', { pergunta, modo }),
+    'Falha ao consultar as notas fiscais',
+  )
+}
+
 // ---------------------------------------------------------------------------
 // Cadastros e contas
 // ---------------------------------------------------------------------------
@@ -166,15 +178,21 @@ function comCorpo(method: string, corpo: unknown): RequestInit {
 function parametros(consulta: Consulta): string {
   const busca = new URLSearchParams()
   for (const [chave, valor] of Object.entries(consulta)) {
-    if (valor) busca.set(chave, valor)
+    if (valor) busca.set(chave, String(valor))
   }
   const texto = busca.toString()
   return texto ? `?${texto}` : ''
 }
 
+/** Total da consulta paginada, informado pelo back-end (crud.Paginacao). */
+const CABECALHO_TOTAL = 'X-Total-Count'
+
 /** Rotas comuns aos cadastros (backend/crud.py). Não há exclusão: o DELETE inativa. */
 export interface Cadastro<T, E> {
+  /** Todos os registros da consulta (ex.: opções de um select). */
   listar: (consulta: Consulta) => Promise<T[]>
+  /** Só a página pedida, com o total de registros (telas de cadastro). */
+  listarPagina: (consulta: Consulta & { pagina: number; tamanho: number }) => Promise<Pagina<T>>
   criar: (dados: E) => Promise<T>
   editar: (id: number, dados: E) => Promise<T>
   inativar: (id: number) => Promise<T>
@@ -185,6 +203,17 @@ function cadastro<T, E>(rota: string): Cadastro<T, E> {
   return {
     listar: (consulta) =>
       pedirJson(`${rota}${parametros(consulta)}`, { method: 'GET' }, 'Falha ao carregar os registros'),
+    listarPagina: async (consulta) => {
+      const resposta = await requisitar(
+        `${rota}${parametros(consulta)}`,
+        { method: 'GET' },
+        'Falha ao carregar os registros',
+      )
+      const itens = (await resposta.json()) as T[]
+      const cabecalho = resposta.headers.get(CABECALHO_TOTAL)
+      const total = cabecalho === null ? NaN : Number(cabecalho)
+      return { itens, total: Number.isFinite(total) ? total : itens.length }
+    },
     criar: (dados) => pedirJson(rota, comCorpo('POST', dados), 'Falha ao salvar'),
     editar: (id, dados) => pedirJson(`${rota}/${id}`, comCorpo('PUT', dados), 'Falha ao salvar'),
     inativar: (id) => pedirJson(`${rota}/${id}`, { method: 'DELETE' }, 'Falha ao excluir'),

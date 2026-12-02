@@ -4,7 +4,9 @@ Os campos usam camelCase porque estes modelos sao o response_schema enviado ao
 Gemini e tambem o JSON devolvido ao front (ver frontend/src/types.ts).
 """
 
+from datetime import date
 from enum import Enum
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -40,6 +42,20 @@ class Faturado(BaseModel):
     )
 
 
+class ItemNota(BaseModel):
+    descricao: str = Field(description="Descricao do produto/servico, como impressa na nota")
+    unidade: str | None = Field(
+        default=None, description="Unidade comercial do item (UN, L, KG, CX...), se constar"
+    )
+    quantidade: float | None = Field(description="Quantidade do item (coluna QUANT./QTD.)")
+    valorUnitario: float | None = Field(
+        description="Valor unitario do item (coluna V. UNIT./VALOR UNITARIO)"
+    )
+    valorTotal: float | None = Field(
+        description="Valor total do item (coluna V. TOTAL), quantidade x valor unitario"
+    )
+
+
 class Parcela(BaseModel):
     numero: int = Field(description="Numero sequencial da parcela, iniciando em 1")
     dataVencimento: str | None = Field(
@@ -54,7 +70,7 @@ class Parcela(BaseModel):
 
 
 class EsquemaIdentificacao(BaseModel):
-    """Etapa 1 — quem emitiu a nota, para quem e qual e a nota."""
+    """Agent1, etapa 1 — quem emitiu a nota, para quem e qual e a nota."""
 
     fornecedor: Fornecedor
     faturado: Faturado
@@ -62,16 +78,16 @@ class EsquemaIdentificacao(BaseModel):
     dataEmissao: str | None = Field(description="Data de emissao da nota (YYYY-MM-DD)")
 
 
-class EsquemaProdutos(BaseModel):
-    """Etapa 2 — o que foi comprado."""
+class EsquemaItens(BaseModel):
+    """Agent1, etapa 2 — o que foi comprado: cada item com quantidade e valores."""
 
-    descricaoProdutos: list[str] = Field(
-        description="Descricao de cada produto/servico constante na nota"
+    itens: list[ItemNota] = Field(
+        description="Itens do bloco DADOS DOS PRODUTOS/SERVICOS, um por linha, na ordem da nota"
     )
 
 
 class EsquemaFinanceiro(BaseModel):
-    """Etapa 3 — quanto e quando pagar."""
+    """Agent1, etapa 3 — quanto e quando pagar."""
 
     quantidadeParcelas: int = Field(description="Quantidade total de parcelas da nota")
     parcelas: list[Parcela] = Field(
@@ -81,9 +97,9 @@ class EsquemaFinanceiro(BaseModel):
 
 
 class EsquemaClassificacao(BaseModel):
-    """Etapa 4 — em que tipo de despesa a nota se enquadra (interpretado, nao extraido).
+    """Agent2 — em que tipo de despesa a nota se enquadra (interpretado, nao extraido).
 
-    Para o Gemini a etapa usa etapas.esquema_classificacao, com as categorias ativas.
+    Para o Gemini a etapa usa agent2.etapas.esquema_classificacao, com as categorias ativas.
     """
 
     tiposDespesa: list[str] = Field(
@@ -104,10 +120,12 @@ class NovaCategoria(BaseModel):
 
 
 # Bases em ordem inversa para os campos sairem na ordem das etapas.
-class NotaFiscalExtraida(
-    EsquemaClassificacao, EsquemaFinanceiro, EsquemaProdutos, EsquemaIdentificacao
-):
-    """Dados extraidos de uma nota fiscal de CONTAS A PAGAR (todas as etapas juntas)."""
+class NotaExtraida(EsquemaFinanceiro, EsquemaItens, EsquemaIdentificacao):
+    """O que o Agent1 le do PDF (identificacao, itens e financeiro), sem a classificacao."""
+
+
+class NotaFiscalExtraida(EsquemaClassificacao, NotaExtraida):
+    """Nota completa de CONTAS A PAGAR: a extracao do Agent1 + a classificacao do Agent2."""
 
 
 # ---------------------------------------------------------------------------
@@ -124,6 +142,7 @@ class StatusEtapa(str, Enum):
 class VerificacaoEtapa(BaseModel):
     etapa: str
     titulo: str
+    agente: str | None = Field(default=None, description="Agent que executou a etapa")
     status: StatusEtapa
     tentativas: int = 0
     modelo: str | None = Field(default=None, description="Modelo que atendeu a etapa")
@@ -150,6 +169,60 @@ class Categoria(BaseModel):
 class SituacaoCategoria(BaseModel):
     nome: str
     ativa: bool
+
+
+class FonteRAG(BaseModel):
+    """Um documento recuperado do banco: um item de nota fiscal (ou a nota, se sem itens)."""
+
+    chave: str = Field(description='"item:<id>" ou "nota:<id>" (nota sem itens detalhados)')
+    idMovimentoContas: int
+    idItemContas: int | None = None
+    numeroNotaFiscal: str | None
+    dataEmissao: date
+    fornecedor: str
+    descricao: str | None
+    unidade: str | None = None
+    quantidade: float | None = None
+    valorUnitario: float | None = None
+    valorTotal: float
+    classificacoes: list[str]
+    relevancia: float
+    palavrasCorrespondentes: list[str] = Field(default_factory=list)
+    considerado: bool = Field(
+        default=False, description="true se o modelo usou o documento na resposta"
+    )
+
+
+class ResultadoRAG(BaseModel):
+    estrategia: Literal["simples", "embeddings"]
+    resposta: str
+    valorTotal: float | None = Field(
+        default=None, description="Soma dos valores dos documentos usados na resposta"
+    )
+    documentosRecuperados: int
+    documentosTotal: int = Field(description="Documentos (itens) existentes na base ativa")
+    duracaoSegundos: float
+    modelo: str | None = None
+    tokensEntrada: int = 0
+    tokensSaida: int = 0
+    tokensTotal: int = 0
+    fontes: list[FonteRAG]
+
+
+class InterpretacaoRAG(BaseModel):
+    categorias: list[str] = Field(default_factory=list)
+    termos: list[str] = Field(default_factory=list)
+    fornecedor: str | None = None
+    modelo: str | None = None
+    duracaoSegundos: float = 0.0
+    tokensEntrada: int = 0
+    tokensSaida: int = 0
+
+
+class RespostaRAG(BaseModel):
+    modo: Literal["simples", "embeddings", "comparar"]
+    interpretacao: InterpretacaoRAG
+    resultados: list[ResultadoRAG]
 
 
 class ResultadoExtracao(BaseModel):

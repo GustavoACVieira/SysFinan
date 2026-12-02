@@ -64,7 +64,7 @@ export default function Classificacoes({ aoExpirarSessao }: Props) {
           colunas={COLUNAS}
           ordemPadrao={{ ordem: 'descricao', direcao: 'asc' }}
           filtro={FILTRO}
-          listar={classificacoes.listar}
+          listar={classificacoes.listarPagina}
           inativar={classificacoes.inativar}
           reativar={classificacoes.reativar}
           id={(c) => c.idClassificacao}

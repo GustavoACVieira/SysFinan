@@ -153,7 +153,7 @@ export default function Contas({ buscaInicial, tipoInicial, aoExpirarSessao }: P
           colunas={COLUNAS}
           ordemPadrao={{ ordem: 'dataEmissao', direcao: 'desc' }}
           filtro={FILTRO}
-          listar={contas.listar}
+          listar={contas.listarPagina}
           inativar={contas.inativar}
           reativar={contas.reativar}
           id={(c) => c.idMovimentoContas}

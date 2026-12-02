@@ -1,7 +1,30 @@
 import { useEffect, useRef, useState } from 'react'
 import { SessaoExpirada } from './api'
 import Confirmacao from './Confirmacao'
-import type { Consulta, Direcao, Status } from './types'
+import type { Consulta, Direcao, Pagina, Status } from './types'
+
+/** Opções de "itens por página"; o back-end aceita até 100. */
+const TAMANHOS = [10, 20, 50, 100]
+const TAMANHO_PADRAO = 20
+// Preferência de quem usa (vale para todas as listagens), guardada só neste navegador.
+const CHAVE_TAMANHO = 'sysfinan:itens-por-pagina'
+
+function tamanhoSalvo(): number {
+  try {
+    const salvo = Number(localStorage.getItem(CHAVE_TAMANHO))
+    return TAMANHOS.includes(salvo) ? salvo : TAMANHO_PADRAO
+  } catch {
+    return TAMANHO_PADRAO
+  }
+}
+
+function salvarTamanho(tamanho: number) {
+  try {
+    localStorage.setItem(CHAVE_TAMANHO, String(tamanho))
+  } catch {
+    // Sem armazenamento (ex.: janela privada): vale só até recarregar a página.
+  }
+}
 
 export interface Coluna<T> {
   titulo: string
@@ -35,6 +58,8 @@ interface ConsultaFeita {
   status: Status
   /** '' = todos os tipos. */
   tipo: string
+  /** A partir de 1. */
+  pagina: number
 }
 
 interface Props<T> {
@@ -45,7 +70,7 @@ interface Props<T> {
   placeholder: string
   colunas: Coluna<T>[]
   ordemPadrao: Ordem
-  listar: (consulta: Consulta) => Promise<T[]>
+  listar: (consulta: Consulta & { pagina: number; tamanho: number }) => Promise<Pagina<T>>
   inativar: (id: number) => Promise<unknown>
   reativar: (id: number) => Promise<unknown>
   id: (item: T) => number
@@ -76,6 +101,7 @@ const EXPLICACAO_PADRAO = (
  * tabela vazia ao abrir; carga pela Busca (vários termos) ou por TODOS (só ATIVOS);
  * ordenação por coluna; ações Editar e Excluir (lógico: o registro fica INATIVO).
  * Os inativos aparecem em "Inativos", onde a ação passa a ser Reativar.
+ * Paginada no back-end: 20 por página por padrão, e quem usa pode trocar o tamanho.
  */
 export default function Listagem<T>({
   tituloBusca,
@@ -105,7 +131,10 @@ export default function Listagem<T>({
   const [feita, setFeita] = useState<ConsultaFeita | null>(null)
   const [exibida, setExibida] = useState<ConsultaFeita | null>(null)
   const [ordem, setOrdem] = useState(ordemPadrao)
+  const [tamanho, setTamanho] = useState(tamanhoSalvo)
   const [itens, setItens] = useState<T[] | null>(null)
+  // Registros da consulta exibida, somando todas as páginas.
+  const [total, setTotal] = useState(0)
   const [carregando, setCarregando] = useState(false)
   const [erro, setErro] = useState<string | null>(null)
   const [aviso, setAviso] = useState<string | null>(null)
@@ -119,22 +148,33 @@ export default function Listagem<T>({
     setErro(e instanceof Error ? e.message : padrao)
   }
 
-  async function carregar(consulta: ConsultaFeita, novaOrdem: Ordem = ordem) {
+  async function carregar(
+    consulta: ConsultaFeita,
+    novaOrdem: Ordem = ordem,
+    novoTamanho: number = tamanho,
+  ) {
     const numero = ++pedido.current
     setFeita(consulta)
     setCarregando(true)
     setErro(null)
     try {
-      const lista = await listar({
+      const pagina = await listar({
         busca: consulta.busca,
         status: consulta.status,
         tipo: consulta.tipo,
         ...novaOrdem,
+        pagina: consulta.pagina,
+        tamanho: novoTamanho,
       })
-      if (numero === pedido.current) {
-        setItens(lista)
-        setExibida(consulta)
+      if (numero !== pedido.current) return
+      const ultima = Math.max(1, Math.ceil(pagina.total / novoTamanho))
+      // A página pedida deixou de existir (ex.: o último registro dela foi inativado).
+      if (pagina.itens.length === 0 && consulta.pagina > ultima) {
+        return carregar({ ...consulta, pagina: ultima }, novaOrdem, novoTamanho)
       }
+      setItens(pagina.itens)
+      setTotal(pagina.total)
+      setExibida(consulta)
     } catch (e) {
       if (numero === pedido.current) tratarErro(e, 'Não foi possível carregar os registros')
     } finally {
@@ -143,36 +183,37 @@ export default function Listagem<T>({
   }
 
   useEffect(() => {
-    if (buscaInicial) carregar({ busca: buscaInicial, status: 'ATIVO', tipo })
+    if (buscaInicial) carregar({ busca: buscaInicial, status: 'ATIVO', tipo, pagina: 1 })
   }, [])
 
   useEffect(() => {
     if (!recarga) return
-    carregar(feita ?? { busca: '', status: 'ATIVO', tipo })
+    // Depois de salvar, refaz a mesma consulta na mesma página.
+    carregar(feita ?? { busca: '', status: 'ATIVO', tipo, pagina: 1 })
     setAviso(recarga.mensagem)
   }, [recarga])
 
   function buscar(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setAviso(null)
-    carregar({ busca: termo.trim(), status: 'ATIVO', tipo })
+    carregar({ busca: termo.trim(), status: 'ATIVO', tipo, pagina: 1 })
   }
 
   function todos() {
     setTermo('')
     setAviso(null)
-    carregar({ busca: '', status: 'ATIVO', tipo })
+    carregar({ busca: '', status: 'ATIVO', tipo, pagina: 1 })
   }
 
   function inativos() {
     setAviso(null)
-    carregar({ busca: termo.trim(), status: 'INATIVO', tipo })
+    carregar({ busca: termo.trim(), status: 'INATIVO', tipo, pagina: 1 })
   }
 
   /** Trocar o tipo refaz a consulta da tela (se já houver uma) só com esse tipo. */
   function filtrar(novo: string) {
     setTipo(novo)
-    if (feita) carregar({ ...feita, tipo: novo })
+    if (feita) carregar({ ...feita, tipo: novo, pagina: 1 })
   }
 
   function ordenar(campo: string) {
@@ -181,7 +222,18 @@ export default function Listagem<T>({
       direcao: ordem.ordem === campo && ordem.direcao === 'asc' ? 'desc' : 'asc',
     }
     setOrdem(nova)
-    if (feita) carregar(feita, nova)
+    if (feita) carregar({ ...feita, pagina: 1 }, nova)
+  }
+
+  function irParaPagina(pagina: number) {
+    if (exibida) carregar({ ...exibida, pagina })
+  }
+
+  /** Trocar o tamanho volta à página 1 e fica salvo para as próximas listagens. */
+  function alterarTamanho(novo: number) {
+    setTamanho(novo)
+    salvarTamanho(novo)
+    if (feita) carregar({ ...feita, pagina: 1 }, ordem, novo)
   }
 
   async function alterarStatus(item: T, acao: 'inativar' | 'reativar') {
@@ -190,8 +242,10 @@ export default function Listagem<T>({
     setAviso(null)
     try {
       await (acao === 'inativar' ? inativar : reativar)(id(item))
-      // Saiu da situação listada (ativos ou inativos).
+      // Saiu da situação listada (ativos ou inativos): recarrega a página para completá-la.
       setItens((atual) => atual?.filter((i) => id(i) !== id(item)) ?? null)
+      setTotal((atual) => Math.max(0, atual - 1))
+      if (exibida) carregar(exibida)
       setAviso(
         acao === 'inativar'
           ? `Registro inativado: ${nome(item)}. Ele continua no banco e pode ser reativado em Inativos.`
@@ -206,7 +260,10 @@ export default function Listagem<T>({
   }
 
   const vendoInativos = exibida?.status === 'INATIVO'
-  const total = itens?.length ?? 0
+  const paginaAtual = exibida?.pagina ?? 1
+  const ultimaPagina = Math.max(1, Math.ceil(total / tamanho))
+  const primeiroDaPagina = total === 0 ? 0 : (paginaAtual - 1) * tamanho + 1
+  const ultimoDaPagina = Math.min(total, (paginaAtual - 1) * tamanho + (itens?.length ?? 0))
   const tipoExibido = filtro?.opcoes.find((o) => o.valor === exibida?.tipo)?.texto
   const resumo =
     itens &&
@@ -372,6 +429,71 @@ export default function Listagem<T>({
             </tbody>
           </table>
         </div>
+
+        {itens && exibida && (
+          <nav className="paginacao" aria-label="Paginação">
+            <span className="paginacao-info" aria-live="polite">
+              {total === 0
+                ? 'Nenhum registro'
+                : `Mostrando ${primeiroDaPagina}–${ultimoDaPagina} de ${total}`}
+            </span>
+            <div className="paginacao-navegacao">
+              <button
+                type="button"
+                className="botao-pequeno"
+                onClick={() => irParaPagina(1)}
+                disabled={carregando || paginaAtual <= 1}
+                aria-label="Primeira página"
+                title="Primeira página"
+              >
+                «
+              </button>
+              <button
+                type="button"
+                className="botao-pequeno"
+                onClick={() => irParaPagina(paginaAtual - 1)}
+                disabled={carregando || paginaAtual <= 1}
+              >
+                ‹ Anterior
+              </button>
+              <span className="paginacao-pagina">
+                Página {paginaAtual} de {ultimaPagina}
+              </span>
+              <button
+                type="button"
+                className="botao-pequeno"
+                onClick={() => irParaPagina(paginaAtual + 1)}
+                disabled={carregando || paginaAtual >= ultimaPagina}
+              >
+                Próxima ›
+              </button>
+              <button
+                type="button"
+                className="botao-pequeno"
+                onClick={() => irParaPagina(ultimaPagina)}
+                disabled={carregando || paginaAtual >= ultimaPagina}
+                aria-label="Última página"
+                title="Última página"
+              >
+                »
+              </button>
+            </div>
+            <label className="paginacao-tamanho">
+              Itens por página
+              <select
+                className="entrada"
+                value={tamanho}
+                onChange={(e) => alterarTamanho(Number(e.target.value))}
+              >
+                {TAMANHOS.map((opcao) => (
+                  <option key={opcao} value={opcao}>
+                    {opcao}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </nav>
+        )}
       </section>
 
       <div className="rodape-lista">

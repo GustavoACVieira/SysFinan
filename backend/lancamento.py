@@ -2,7 +2,7 @@
 
 1. Analisar: consulta no banco se o FORNECEDOR, o FATURADO e cada DESPESA da nota existem.
 2. Lancar: cria o que nao existe, registra o movimento (APAGAR) com suas parcelas e
-   informa o sucesso. Tudo numa transacao so: se algo falhar, nada fica gravado.
+   seus itens (T003_ITEMCONTAS) e informa o sucesso. Tudo numa transacao so: se algo falhar, nada fica gravado.
 """
 
 from decimal import Decimal
@@ -154,8 +154,26 @@ def _criar_despesa(sessao: Session, descricao: str) -> int:
     return despesa.idClassificacao
 
 
+def _decimal(valor: float | None, casas: int) -> Decimal | None:
+    return None if valor is None else round(Decimal(str(valor)), casas)
+
+
 def _reais(valor: float | None) -> Decimal | None:
-    return None if valor is None else round(Decimal(str(valor)), 2)
+    return _decimal(valor, 2)
+
+
+def _itens(nota: NotaFiscalExtraida) -> list[dict]:
+    """Itens da nota nas casas decimais das colunas de T003_ITEMCONTAS."""
+    return [
+        {
+            "descricao": item.descricao[:255],
+            "unidade": (item.unidade or None) and item.unidade[:10],
+            "quantidade": _decimal(item.quantidade, 4),
+            "valorUnitario": _decimal(item.valorUnitario, 6),
+            "valorTotal": _reais(item.valorTotal),
+        }
+        for item in nota.itens
+    ]
 
 
 @router.post("/analisar", response_model=Analise)
@@ -182,7 +200,7 @@ def lancar(nota: NotaFiscalExtraida, sessao: Session = Depends(obter_sessao)) ->
             tipo=TipoMovimento.APAGAR,
             numeroNotaFiscal=nota.numeroNotaFiscal,
             dataEmissao=nota.dataEmissao,
-            descricao="; ".join(nota.descricaoProdutos) or None,
+            descricao="; ".join(item.descricao for item in nota.itens) or None,
             valorTotal=_reais(nota.valorTotal),
             idFornecedorCliente=id_fornecedor,
             idFaturado=id_faturado,
@@ -191,6 +209,7 @@ def lancar(nota: NotaFiscalExtraida, sessao: Session = Depends(obter_sessao)) ->
                 {"dataVencimento": p.dataVencimento, "valorParcela": _reais(p.valor)}
                 for p in nota.parcelas
             ],
+            itens=_itens(nota),
         )
     except ValidationError as erro:
         raise HTTPException(status_code=422, detail=erros.descrever(erro.errors())) from erro

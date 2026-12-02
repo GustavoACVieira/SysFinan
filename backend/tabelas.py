@@ -169,6 +169,11 @@ class MovimentoContas(Base):
         cascade="all, delete-orphan",
         order_by="ParcelaContas.dataVencimento",
     )
+    itens: Mapped[list["ItemContas"]] = relationship(
+        back_populates="movimento",
+        cascade="all, delete-orphan",
+        order_by="ItemContas.numero",
+    )
 
 
 class ParcelaContas(Base):
@@ -183,6 +188,24 @@ class ParcelaContas(Base):
     valorParcela: Mapped[Decimal] = mapped_column(Numeric(12, 2))
 
     movimento: Mapped[MovimentoContas] = relationship(back_populates="parcelas")
+
+
+class ItemContas(Base):
+    """Itens da nota (produtos/servicos) de um movimento, com quantidade e valores."""
+
+    __tablename__ = "T003_ITEMCONTAS"
+    __table_args__ = (UniqueConstraint("idMovimentoContas", "numero"),)
+
+    idItemContas: Mapped[int] = mapped_column(primary_key=True)
+    idMovimentoContas: Mapped[int] = mapped_column(ForeignKey(MovimentoContas.idMovimentoContas))
+    numero: Mapped[int] = mapped_column(comment="Ordem do item na nota: 1, 2, 3...")
+    descricao: Mapped[str] = mapped_column(String(255))
+    unidade: Mapped[str | None] = mapped_column(String(10), comment="UN, L, KG, CX...")
+    quantidade: Mapped[Decimal] = mapped_column(Numeric(15, 4))
+    valorUnitario: Mapped[Decimal] = mapped_column(Numeric(18, 6))
+    valorTotal: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+
+    movimento: Mapped[MovimentoContas] = relationship(back_populates="itens")
 
 
 # ---------------------------------------------------------------------------

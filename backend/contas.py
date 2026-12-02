@@ -25,6 +25,7 @@ from pessoas import PessoaSaida
 from seguranca import exigir_login
 from tabelas import (
     Classificacao,
+    ItemContas,
     MovimentoContas,
     ParcelaContas,
     Pessoa,
@@ -57,6 +58,23 @@ class ParcelaEntrada(BaseModel):
     valorParcela: Valor = Field(gt=0, max_digits=12, decimal_places=2)
 
 
+class ItemEntrada(BaseModel):
+    """Item da nota, como as colunas de T003_ITEMCONTAS."""
+
+    descricao: str = Field(min_length=1, max_length=255)
+    unidade: str | None = Field(default=None, max_length=10)
+    quantidade: Decimal = Field(gt=0, max_digits=15, decimal_places=4)
+    valorUnitario: Decimal = Field(ge=0, max_digits=18, decimal_places=6)
+    valorTotal: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
+
+    @field_validator("descricao")
+    @classmethod
+    def _sem_espacos_extras(cls, descricao: str) -> str:
+        if not (descricao := " ".join(descricao.split())):
+            raise ValueError("Informe a descrição do item.")
+        return descricao
+
+
 class ContaEntrada(BaseModel):
     """Sem status: o CREATE grava ATIVO e o UPDATE nao o altera."""
 
@@ -71,6 +89,10 @@ class ContaEntrada(BaseModel):
         min_length=1, description="DESPESAS na conta a pagar; RECEITAS na a receber"
     )
     parcelas: list[ParcelaEntrada] = Field(min_length=1)
+    itens: list[ItemEntrada] | None = Field(
+        default=None,
+        description="Itens da nota. Ausente (null) mantém os itens já gravados; [] os remove",
+    )
 
     @field_validator("idClassificacoes")
     @classmethod
@@ -105,6 +127,18 @@ class ParcelaSaida(BaseModel):
     valorParcela: float
 
 
+class ItemSaida(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    idItemContas: int
+    numero: int
+    descricao: str
+    unidade: str | None
+    quantidade: float
+    valorUnitario: float
+    valorTotal: float
+
+
 class ContaSaida(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -119,6 +153,7 @@ class ContaSaida(BaseModel):
     faturado: PessoaSaida
     classificacoes: list[ClassificacaoSaida]
     parcelas: list[ParcelaSaida]
+    itens: list[ItemSaida]
 
 
 def identificar_parcelas(vencimentos: list[tuple[date, Decimal]]) -> list[ParcelaContas]:
@@ -233,6 +268,16 @@ def preencher(sessao: Session, conta: MovimentoContas, dados: ContaEntrada) -> N
         [(p.dataVencimento, p.valorParcela) for p in dados.parcelas]
     )
 
+    if dados.itens is not None:
+        if conta.itens:
+            # Mesmo motivo das parcelas: o numero 1, 2, 3... volta nos itens novos.
+            conta.itens.clear()
+            sessao.flush()
+        conta.itens = [
+            ItemContas(numero=numero, **item.model_dump())
+            for numero, item in enumerate(dados.itens, start=1)
+        ]
+
 
 ORDENS = {
     "idMovimentoContas": MovimentoContas.idMovimentoContas,
@@ -247,6 +292,7 @@ CARREGAR = (
     selectinload(MovimentoContas.faturado),
     selectinload(MovimentoContas.classificacoes),
     selectinload(MovimentoContas.parcelas),
+    selectinload(MovimentoContas.itens),
 )
 
 
@@ -259,6 +305,7 @@ def listar_contas(
         "idMovimentoContas", "tipo", "numeroNotaFiscal", "dataEmissao", "valorTotal", "fornecedorCliente"
     ] = "dataEmissao",
     direcao: crud.Direcao = "desc",
+    paginacao: crud.Paginacao = Depends(),
     sessao: Session = Depends(obter_sessao),
 ) -> list[MovimentoContas]:
     """Busca no nº da nota, na descrição e na razão social do fornecedor/cliente.
@@ -275,6 +322,7 @@ def listar_contas(
         consulta=select(MovimentoContas)
         .join(MovimentoContas.fornecedorCliente)
         .options(*CARREGAR),
+        paginacao=paginacao,
     )
 
 
