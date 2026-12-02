@@ -24,6 +24,7 @@ load_dotenv(Path(__file__).with_name(".env"))
 import categorias  # noqa: E402
 import classificacoes  # noqa: E402
 import contas  # noqa: E402
+import crud  # noqa: E402
 import erros  # noqa: E402
 import lancamento  # noqa: E402
 import pessoas  # noqa: E402
@@ -68,6 +69,8 @@ app.add_middleware(
     allow_origins=ORIGENS_PERMITIDAS,
     allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["*"],
+    # O front le o total da listagem paginada (crud.Paginacao) neste cabecalho.
+    expose_headers=[crud.CABECALHO_TOTAL],
 )
 
 app.add_exception_handler(RequestValidationError, erros.tratar_validacao)

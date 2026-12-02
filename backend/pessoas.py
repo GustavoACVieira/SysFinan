@@ -96,6 +96,7 @@ def listar_pessoas(
     status: Status | None = None,
     ordem: Literal["idPessoas", "tipo", "razaoSocial", "fantasia", "documento"] = "razaoSocial",
     direcao: crud.Direcao = "asc",
+    paginacao: crud.Paginacao = Depends(),
     sessao: Session = Depends(obter_sessao),
 ) -> list[Pessoa]:
     """Busca em razão social, fantasia e documento. Sem `status`, traz só as ATIVAS."""
@@ -110,6 +111,7 @@ def listar_pessoas(
         ordem=ORDENS[ordem],
         direcao=direcao,
         filtros=[Pessoa.tipo == tipo] if tipo else [],
+        paginacao=paginacao,
     )
 
 

@@ -305,6 +305,7 @@ def listar_contas(
         "idMovimentoContas", "tipo", "numeroNotaFiscal", "dataEmissao", "valorTotal", "fornecedorCliente"
     ] = "dataEmissao",
     direcao: crud.Direcao = "desc",
+    paginacao: crud.Paginacao = Depends(),
     sessao: Session = Depends(obter_sessao),
 ) -> list[MovimentoContas]:
     """Busca no nº da nota, na descrição e na razão social do fornecedor/cliente.
@@ -321,6 +322,7 @@ def listar_contas(
         consulta=select(MovimentoContas)
         .join(MovimentoContas.fornecedorCliente)
         .options(*CARREGAR),
+        paginacao=paginacao,
     )
 
 

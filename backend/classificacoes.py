@@ -69,6 +69,7 @@ def listar_classificacoes(
     status: Status | None = None,
     ordem: Literal["idClassificacao", "tipo", "descricao"] = "descricao",
     direcao: crud.Direcao = "asc",
+    paginacao: crud.Paginacao = Depends(),
     sessao: Session = Depends(obter_sessao),
 ) -> list[Classificacao]:
     """Busca na descrição. Sem `status`, traz só as ATIVAS."""
@@ -81,6 +82,7 @@ def listar_classificacoes(
         ordem=ORDENS[ordem],
         direcao=direcao,
         filtros=[Classificacao.tipo == tipo] if tipo else [],
+        paginacao=paginacao,
     )
 
 
