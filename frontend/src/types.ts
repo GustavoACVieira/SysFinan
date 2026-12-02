@@ -152,6 +152,16 @@ export interface Consulta {
   status?: Status
   ordem?: string
   direcao?: Direcao
+  /** Página pedida, a partir de 1 (só vale com `tamanho`). */
+  pagina?: number
+  /** Registros por página; sem ele, o back-end devolve todos. */
+  tamanho?: number
+}
+
+/** Uma página da listagem e o total de registros da consulta (todas as páginas). */
+export interface Pagina<T> {
+  itens: T[]
+  total: number
 }
 
 /** Sem status: o CREATE grava ATIVO e o UPDATE não o altera. */

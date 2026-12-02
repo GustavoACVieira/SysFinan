@@ -524,19 +524,19 @@ O `401` traz o motivo em `detail` ("Sessão encerrada por inatividade..." ou "Se
 | `GET` | `/categorias` | — | Categorias de despesa (padrão e criadas, ativas e inativas). O front usa `/classificacoes` (tela Classificações) |
 | `PUT` | `/categorias/situacao` | JSON `{ "nome", "ativa" }` | Categoria atualizada (inativa ou reativa) |
 | `POST` | `/extrair` | `multipart/form-data`, campo `arquivo` (PDF) | `{ "concluida", "etapas": [...], "dados": <JSON no formato acima> \| null }` |
-| `GET` | `/pessoas` | Query `busca`, `tipo`, `status`, `ordem`, `direcao` | Lista de pessoas (sem `status`, só as ATIVAS) |
+| `GET` | `/pessoas` | Query `busca`, `tipo`, `status`, `ordem`, `direcao`, `pagina`, `tamanho` | Lista de pessoas (sem `status`, só as ATIVAS) |
 | `GET` | `/pessoas/{id}` | — | Pessoa |
 | `POST` | `/pessoas` | JSON `{ "tipo", "razaoSocial", "fantasia", "documento" }` | Pessoa criada, sempre ATIVA (`201`); `409` se o documento já existe para o tipo |
 | `PUT` | `/pessoas/{id}` | Mesmo JSON do `POST` | Pessoa editada (o status não muda) |
 | `DELETE` | `/pessoas/{id}` | — | Pessoa INATIVA (exclusão lógica) |
 | `PUT` | `/pessoas/{id}/reativar` | — | Pessoa ATIVA de novo |
-| `GET` | `/classificacoes` | Query `busca`, `tipo`, `status`, `ordem`, `direcao` | Lista de classificações (sem `status`, só as ATIVAS) |
+| `GET` | `/classificacoes` | Query `busca`, `tipo`, `status`, `ordem`, `direcao`, `pagina`, `tamanho` | Lista de classificações (sem `status`, só as ATIVAS) |
 | `GET` | `/classificacoes/{id}` | — | Classificação |
 | `POST` | `/classificacoes` | JSON `{ "tipo", "descricao" }` | Classificação criada, sempre ATIVA (`201`); `409` se já existe uma equivalente do mesmo tipo |
 | `PUT` | `/classificacoes/{id}` | Mesmo JSON do `POST` | Classificação editada (o status não muda) |
 | `DELETE` | `/classificacoes/{id}` | — | Classificação INATIVA (exclusão lógica) |
 | `PUT` | `/classificacoes/{id}/reativar` | — | Classificação ATIVA de novo |
-| `GET` | `/contas` | Query `busca`, `tipo` (APAGAR/ARECEBER), `status`, `ordem`, `direcao` | Contas com pessoas, classificações e parcelas (sem `status`, só as ATIVAS) |
+| `GET` | `/contas` | Query `busca`, `tipo` (APAGAR/ARECEBER), `status`, `ordem`, `direcao`, `pagina`, `tamanho` | Contas com pessoas, classificações e parcelas (sem `status`, só as ATIVAS) |
 | `GET` | `/contas/{id}` | — | Conta |
 | `POST` | `/contas` | JSON abaixo | Conta registrada, sempre ATIVA (`201`); `422` se quebrar alguma regra |
 | `PUT` | `/contas/{id}` | Mesmo JSON do `POST` | Conta editada: substitui classificações e parcelas (o status não muda) |
@@ -550,7 +550,10 @@ O `401` traz o motivo em `detail` ("Sessão encerrada por inatividade..." ou "Se
 - **Busca por mais de um termo:** `busca=iguacu maquinas` traz quem tem os dois termos, cada um
   em qualquer dos campos pesquisados. CPF/CNPJ pode ser digitado com ou sem máscara.
 - **TODOS:** sem `status`, a lista traz só os ATIVOS; `status=INATIVO` mostra os inativos.
-- **Ordenação por coluna:** `ordem=<campo>` e `direcao=asc|desc`.
+- **Ordenação por coluna:** `ordem=<campo>` e `direcao=asc|desc` (o id desempata, para a ordem ser estável entre páginas).
+- **Paginação:** `tamanho=<n>` (1 a 100) e `pagina=<n>` (a partir de 1) devolvem só aquela página, e o
+  total de registros da consulta vem no cabeçalho `X-Total-Count` (liberado no CORS). Sem `tamanho`,
+  a rota devolve todos os registros — é assim que o formulário de conta carrega as opções dos selects.
 - **Status nunca vem do formulário:** o `POST` grava ATIVO e o `PUT` não o altera; só o
   `DELETE` (inativa) e o `/reativar` mexem nele.
 
@@ -658,6 +661,10 @@ Seguem a recomendação de layout do enunciado:
 - **Busca por mais de um elemento:** os termos separados por espaço precisam aparecer todos
   (ex.: `iguacu maquinas`); CPF/CNPJ pode ser digitado sem máscara.
 - **Indexação por coluna:** clicar no título sublinhado ordena por ela (▲/▼), no back-end.
+- **Paginação:** 20 registros por página por padrão; abaixo da tabela ficam “Mostrando 21–40 de 95”,
+  os botões « ‹ Anterior · Página 2 de 5 · Próxima › » e a caixa **Itens por página** (10, 20, 50 ou
+  100). O tamanho escolhido fica salvo no navegador e vale para as três telas. Buscar, Todos, Inativos,
+  trocar o filtro ou a ordenação voltam à página 1; salvar ou excluir mantém a página atual.
 - **Duas ações na tabela: Editar / Excluir.** O Excluir é lógico: pede confirmação e muda o
   status para INATIVO.
 - **Status oculto** no formulário: o cadastro grava ATIVO e a edição não mexe nele.

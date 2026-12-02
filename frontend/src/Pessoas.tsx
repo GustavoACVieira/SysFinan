@@ -103,7 +103,7 @@ export default function Pessoas({ aoExpirarSessao }: Props) {
           colunas={COLUNAS}
           ordemPadrao={{ ordem: 'razaoSocial', direcao: 'asc' }}
           filtro={FILTRO}
-          listar={pessoas.listar}
+          listar={pessoas.listarPagina}
           inativar={pessoas.inativar}
           reativar={pessoas.reativar}
           id={(p) => p.idPessoas}
